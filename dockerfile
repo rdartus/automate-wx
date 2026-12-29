@@ -1,37 +1,38 @@
+ARG RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1
+
 # ---------- Build ----------
 FROM --platform=$BUILDPLATFORM node:22-bookworm AS builder
 WORKDIR /app
-COPY package*.json ./
-RUN npm ci
+COPY .npmrc package*.json ./
+RUN --mount=type=secret,id=npm_token,required=false \
+    if [ -s /run/secrets/npm_token ]; then \
+      printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
+    fi && \
+    if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi && \
+    rm -f /root/.npmrc
 COPY . .
 RUN npm run build
 
 # ---------- Runtime ----------
-FROM mcr.microsoft.com/playwright:v1.61.1-noble
+FROM ${RUNTIME_IMAGE}
 WORKDIR /app
-ENV NODE_ENV=production
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-ENV PLAYWRIGHT_HEADFUL=1
 
-# 1. Dépendances d'abord, pour que npx patchright résolve la version pinée du lockfile
-COPY package*.json ./
-RUN npm ci --omit=dev
+ENV APP_ENTRY=dist/main.js
+ENV PROFILE_DIR=/app/user_data
+ENV ARTIFACTS_DIR=/app/artifacts
 
-# 2. Navigateur installé APRÈS, avec la bonne version de patchright disponible
-RUN npx patchright install chrome --with-deps
+COPY .npmrc package*.json ./
+RUN --mount=type=secret,id=npm_token,required=false \
+    if [ -s /run/secrets/npm_token ]; then \
+      printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
+    fi && \
+    if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi && \
+    rm -f /root/.npmrc
 
+# App-specific dependency: pandoc is only needed for EPUB generation in automate-wx
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-    xvfb \
-    pandoc \
-    vainfo \
-    libva-drm2 \
-    libva2 \
-    mesa-va-drivers \
-    intel-media-va-driver \
-    && rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends pandoc && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/dist ./dist
-COPY entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+RUN mkdir -p /app/user_data /app/artifacts

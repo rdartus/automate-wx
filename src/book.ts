@@ -1,6 +1,7 @@
 import { BrowserContext, Page } from "patchright";
 import { goChapter } from "./chapter.js";
-import { ensureLoggedIn, waitForDomStable } from "./utils.js";
+import { waitForDomStable } from "@rdartus/patchright-kit";
+import { ensureWxLoggedIn } from "./auth.js";
 
 // Timer affiché quand le prochain chapitre gratuit est disponible dans moins d'une heure
 // (la valeur "23:00:00" correspond au reset quotidien — dans ce cas on procède quand même)
@@ -17,7 +18,7 @@ export async function goBook(
     await page.goto(url, {
         waitUntil: "domcontentloaded",
     });
-    await ensureLoggedIn(page);
+    await ensureWxLoggedIn(page);
     await waitForDomStable(page);
 
     const statusTexts = page.locator(

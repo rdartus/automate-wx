@@ -1,10 +1,16 @@
 {
-  "name": "weather-scraper",
+  "name": "automate-wx",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "tsx src/main.ts",
+    "start:dist": "node dist/main.js",
     "test": "PWDEBUG=console tsx src/main.ts",
     "manual-test": "tsx src/test-manual.ts",
     "dev": "tsx watch src/main.ts",
@@ -12,9 +18,10 @@
     "format": "prettier --write ."
   },
   "dependencies": {
+    "@rdartus/patchright-kit": "^1.0.0",
     "dotenv": "^17.2.0",
     "execa": "^9.6.1",
-    "patchright": "^1.61.1"
+    "patchright": "1.61.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",

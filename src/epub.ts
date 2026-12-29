@@ -3,7 +3,8 @@ import { execa } from "execa";
 import path from "node:path";
 import { BrowserContext, Page } from "patchright";
 import { htmlToMarkdown } from "./markdown/htmlToMarkdown.js";
-import { ensureLoggedIn, waitForDomStable } from "./utils.js";
+import { waitForDomStable } from "@rdartus/patchright-kit";
+import { ensureWxLoggedIn } from "./auth.js";
 
 /**
  * Génère le fichier metadata.yaml pour Pandoc à partir des infos de la page du roman.
@@ -154,7 +155,7 @@ export async function getTextChapter(
         await page.goto(chapterUrl, {
             waitUntil: "domcontentloaded",
         });
-        await ensureLoggedIn(page);
+        await ensureWxLoggedIn(page);
         await waitForDomStable(page);
         const chapterContent = page.locator("div.prose");
 

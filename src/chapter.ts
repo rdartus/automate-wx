@@ -1,5 +1,6 @@
 import { BrowserContext, Page } from "patchright";
-import { ensureLoggedIn, waitForDomStable } from "./utils.js";
+import { waitForDomStable } from "@rdartus/patchright-kit";
+import { ensureWxLoggedIn } from "./auth.js";
 
 export async function goChapter(
     context: BrowserContext,
@@ -14,7 +15,7 @@ export async function goChapter(
     const page = await context.newPage();
 
     await page.goto(chapterUrl, { waitUntil: "domcontentloaded" });
-    await ensureLoggedIn(page);
+    await ensureWxLoggedIn(page);
     await waitForDomStable(page);
     return page;
 }

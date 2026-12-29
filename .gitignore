@@ -13,3 +13,5 @@ list.json
 /playwright/.auth/
 
 user_data/
+artifacts/
+.env

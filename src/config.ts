@@ -1,51 +1,34 @@
-import { readFile } from "node:fs/promises";
+import { loadJsonConfig } from "@rdartus/patchright-kit";
 
 export interface Config {
-
-    site: string;
-
-    books: string[];
-
-    /** Livres terminés (scraping fait) — candidats à la génération epub */
-    done?: string[];
-
+  site: string;
+  books: string[];
+  /** Livres terminés (scraping fait) — candidats à la génération epub */
+  done?: string[];
 }
 
-export async function loadConfig(): Promise<Config> {
+function validateWxConfig(raw: unknown): Config {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("list.json invalide : un objet JSON est attendu");
+  }
 
-    for (const configPath of [
-        "/config/list.json",
-        "./list.json",
-    ]) {
+  const parsed = raw as Record<string, unknown>;
+  if (typeof parsed.site !== "string" || parsed.site.trim() === "") {
+    throw new Error('list.json invalide : "site" doit être une URL non vide');
+  }
+  if (!Array.isArray(parsed.books)) {
+    throw new Error('list.json invalide : "books" doit être un tableau');
+  }
 
-        try {
+  return parsed as unknown as Config;
+}
 
-            const json = await readFile(configPath, "utf8");
-
-            const parsed = JSON.parse(json);
-
-            // Validation minimale : on s'assure que les champs obligatoires sont présents
-            if (typeof parsed.site !== "string" || parsed.site.trim() === "") {
-                throw new Error(`list.json invalide : "site" doit être une URL non vide`);
-            }
-
-            if (!Array.isArray(parsed.books)) {
-                throw new Error(`list.json invalide : "books" doit être un tableau`);
-            }
-
-            return parsed as Config;
-
-        } catch (err) {
-
-            // On propage les erreurs de validation, on ignore seulement les erreurs de lecture
-            if (err instanceof SyntaxError || (err instanceof Error && err.message.startsWith("list.json invalide"))) {
-                throw err;
-            }
-
-        }
-
-    }
-
+export async function loadConfig(
+  candidatePaths: string[] = ["/config/list.json", "./list.json"],
+): Promise<Config> {
+  const loaded = await loadJsonConfig(candidatePaths, validateWxConfig);
+  if (!loaded) {
     throw new Error("list.json not found");
-
+  }
+  return loaded.data;
 }

@@ -1,12 +1,13 @@
 import { Page, errors } from "patchright";
-import { ensureLoggedIn, waitForDomStable } from "./utils.js";
+import { waitForDomStable } from "@rdartus/patchright-kit";
+import { ensureWxLoggedIn } from "./auth.js";
 
 export async function checkin(page: Page, url: string) {
 
     await page.goto(url, {
         waitUntil: "domcontentloaded",
     });
-    await ensureLoggedIn(page);
+    await ensureWxLoggedIn(page);
     await waitForDomStable(page);
 
     const gotIt = page.getByRole("button", {
@@ -34,7 +35,7 @@ export async function checkout(
         { waitUntil: "domcontentloaded" }
     );
 
-    await ensureLoggedIn(page);
+    await ensureWxLoggedIn(page);
     await waitForDomStable(page);
 
 try {
