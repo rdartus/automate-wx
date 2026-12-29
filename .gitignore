@@ -1,1 +1,17 @@
+node_modules/
+docker-compose.yaml
+dist/
+.devcontainer/tmp
+
 list.json
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+
+user_data/
+artifacts/
+.env

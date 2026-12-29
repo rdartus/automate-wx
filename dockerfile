@@ -1,54 +1,38 @@
-FROM golang:1.24.1-bookworm AS go
+ARG RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1
 
-ARG goproxy="https://proxy.golang.org,direct"
+# ---------- Build ----------
+FROM --platform=$BUILDPLATFORM node:22-bookworm AS builder
+WORKDIR /app
+COPY .npmrc package*.json ./
+RUN --mount=type=secret,id=npm_token,required=false \
+    if [ -s /run/secrets/npm_token ]; then \
+      printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
+    fi && \
+    if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi && \
+    rm -f /root/.npmrc
+COPY . .
+RUN npm run build
 
-COPY . /automate
-WORKDIR /automate
-RUN go env -w GOPROXY=$goproxy
-RUN go build -o test-automate ./ 
-RUN go run ./utils/get-browser
+# ---------- Runtime ----------
+FROM ${RUNTIME_IMAGE}
+WORKDIR /app
 
-FROM ubuntu:noble
+ENV APP_ENTRY=dist/main.js
+ENV PROFILE_DIR=/app/user_data
+ENV ARTIFACTS_DIR=/app/artifacts
 
-# A conserver ?
-COPY --from=go /root/.cache/rod /root/.cache/rod
-RUN ln -s /root/.cache/rod/browser/$(ls /root/.cache/rod/browser)/chrome /usr/bin/chrome
+COPY .npmrc package*.json ./
+RUN --mount=type=secret,id=npm_token,required=false \
+    if [ -s /run/secrets/npm_token ]; then \
+      printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
+    fi && \
+    if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi && \
+    rm -f /root/.npmrc
 
-RUN touch /.dockerenv
-
-COPY --from=go /automate/test-automate /usr/bin/
-
-ARG apt_sources="http://archive.ubuntu.com"
-
-RUN sed -i "s|http://archive.ubuntu.com|$apt_sources|g" /etc/apt/sources.list && \
-    apt-get update > /dev/null && \
-    apt-get install --no-install-recommends -y \
-    # chromium dependencies
-    libnss3 \
-    libxss1 \
-    libasound2t64 \
-    libxtst6 \
-    libgtk-3-0 \
-    libgbm1 \
-    ca-certificates \
-    # fonts
-    fonts-liberation fonts-noto-color-emoji fonts-noto-cjk \
-    # timezone
-    tzdata \
-    # process reaper
-    dumb-init \
-    # headful mode support, for example: $ xvfb-run chromium-browser --remote-debugging-port=9222
-    xvfb \
-    > /dev/null && \
-    # cleanup
+# App-specific dependency: pandoc is only needed for EPUB generation in automate-wx
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends pandoc && \
     rm -rf /var/lib/apt/lists/*
 
-# process reaper
-ENTRYPOINT ["dumb-init", "--"]
-
-CMD ["xvfb-run", "-e", "/dev/stdout","-a", "test-automate"] 
-
-LABEL org.opencontainers.image.source="https://github.com/rdartus/automate-wx"
-LABEL org.opencontainers.image.authors="rdartus <richard.dartus@gmail.com>" 
-LABEL org.opencontainers.image.description="Wx chapter opener"
-LABEL org.opencontainers.image.licenses="MIT"
+COPY --from=builder /app/dist ./dist
+RUN mkdir -p /app/user_data /app/artifacts
