@@ -11,7 +11,7 @@ import {
   StructuredLogger,
   createRunId,
 } from "@rdartus/patchright-kit";
-import { login } from "../src/auth.js";
+import { WxSessionError, ensureWxLoggedIn, login } from "../src/auth.js";
 import { goBook } from "../src/book.js";
 import {
   compileBookBySlug,
@@ -210,7 +210,154 @@ function startFixtureServer(state: {
       return;
     }
 
-    if (pathname.startsWith("/novel/") && pathname.includes("/chapter-")) {
+    if (pathname === "/hidden-header-authed-scroll") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en"><head><meta charset="utf-8"/><title>Hidden Header Scroll</title></head>
+        <body style="height:3000px">
+          <header id="header" style="position:sticky;top:0;transform:translateY(-72px);visibility:hidden">
+            <button type="button">Resources</button>
+            <button type="button" aria-label="VIP">VIP</button>
+            <button type="button" aria-label="Notifications">Notifications</button>
+            <button type="button" aria-label="profile nav">Profile</button>
+          </header>
+          <main><h1>Scrolled page</h1></main>
+          <script>
+            window.addEventListener("scroll", () => {
+              const h = document.getElementById("header");
+              if (window.scrollY === 0) {
+                h.style.transform = "none";
+                h.style.visibility = "visible";
+              }
+            });
+          </script>
+        </body></html>`);
+      return;
+    }
+
+    if (pathname === "/hidden-header-authed-stuck") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en"><head><meta charset="utf-8"/><title>Hidden Header Stuck</title></head>
+        <body>
+          <header id="header" style="transform:translateY(-72px);visibility:hidden">
+            <button type="button">Resources</button>
+            <button type="button" aria-label="VIP">VIP</button>
+            <button type="button" aria-label="Notifications">Notifications</button>
+            <button type="button" aria-label="profile nav">Profile</button>
+          </header>
+          <main><h1>Stuck hidden header (logged in)</h1></main>
+        </body></html>`);
+      return;
+    }
+
+    if (pathname === "/hidden-header-logged-out") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en"><head><meta charset="utf-8"/><title>Hidden Header Logged Out</title></head>
+        <body>
+          <header id="header" style="transform:translateY(-72px);visibility:hidden">
+            <button type="button">Resources</button>
+            <button type="button" aria-label="profile nav">Profile</button>
+            <button type="button" aria-label="menu">Menu</button>
+          </header>
+          <main><h1>Stuck hidden header (logged out)</h1></main>
+        </body></html>`);
+      return;
+    }
+
+    if (pathname === "/novel/real-wx") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Real WX Novel",
+          `<main>
+            <h1>Real WX Novel</h1>
+            <a href="/author/real-author">Real Author</a>
+            <div><span role="status"></span><span><div class="text-sm">1 free chapter</div><div class="text-sm">23:00:00</div></span></div>
+            <div id="novel-tabs">
+              <div role="tablist">
+                <button id="full-width-tab-0" role="tab" type="button" aria-selected="true" aria-controls="full-width-tabpanel-0">About</button>
+                <button id="full-width-tab-1" role="tab" type="button" aria-selected="false" aria-controls="full-width-tabpanel-1" onclick="
+                  document.getElementById('full-width-tab-0').setAttribute('aria-selected','false');
+                  document.getElementById('full-width-tab-1').setAttribute('aria-selected','true');
+                  document.getElementById('full-width-tabpanel-0').classList.add('visibility-hidden');
+                  document.getElementById('full-width-tabpanel-1').classList.remove('visibility-hidden');
+                ">Chapters</button>
+                <button id="full-width-tab-2" role="tab" type="button" aria-selected="false" aria-controls="full-width-tabpanel-2">Champion</button>
+              </div>
+              <div id="full-width-tabpanel-0" role="tabpanel" class="h-full">
+                <a href="/novels/?genre=Fantasy">Fantasy</a>
+                <a href="/announcements/real-wx/notice">Notice</a>
+              </div>
+              <div id="full-width-tabpanel-1" role="tabpanel" class="h-full visibility-hidden">
+                <div>
+                  <a data-testid="chapter-number" href="/novel/real-wx/rw-chapter-3">Chapter 3</a>
+                  <button type="button"><div>Newest</div></button>
+                </div>
+                <div class="MuiAccordion-root">
+                  <h3 class="MuiAccordion-heading">
+                    <button type="button" aria-expanded="false" onclick="const next=this.closest('.MuiAccordion-root').querySelector('.MuiCollapse-root'); const exp=this.getAttribute('aria-expanded')==='true'; this.setAttribute('aria-expanded',String(!exp)); next.style.display=exp?'none':'block';">
+                      <span>2</span><span>Volume 2</span>
+                    </button>
+                  </h3>
+                  <div class="MuiCollapse-root" style="display:none">
+                    <div role="region">
+                      <a class="group" href="/novel/real-wx/rw-chapter-3">
+                        <div class="flex"><div class="flex-1"><div><span>Chapter 3 – Rising Storm</span></div><div><span>2026.12.30</span></div></div><div title="wait">Wait</div></div>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                <div class="MuiAccordion-root">
+                  <h3 class="MuiAccordion-heading">
+                    <button type="button" aria-expanded="false" onclick="const next=this.closest('.MuiAccordion-root').querySelector('.MuiCollapse-root'); const exp=this.getAttribute('aria-expanded')==='true'; this.setAttribute('aria-expanded',String(!exp)); next.style.display=exp?'none':'block';">
+                      <span>1</span><span>Volume 1</span>
+                    </button>
+                  </h3>
+                  <div class="MuiCollapse-root" style="display:none">
+                    <div role="region">
+                      <a class="group" href="/novel/real-wx/rw-chapter-2">
+                        <div class="flex"><div class="flex-1"><div><span>Chapter 2 – The Awakening</span></div><div><span>2026.12.30</span></div></div><div title="wait">Wait</div></div>
+                      </a>
+                      <a class="group" href="/novel/real-wx/rw-chapter-1">
+                        <div class="flex"><div class="flex-1"><div><span>Chapter 1 – Beginning</span></div><div><span>2026.12.29</span></div></div><span>Owned</span></div>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="full-width-tabpanel-2" role="tabpanel" class="h-full visibility-hidden"></div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/empty-chapters") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Empty Chapters Novel",
+          `<main>
+            <h1>Empty Chapters Novel</h1>
+            <div><span role="status"></span><span><div class="text-sm">1 free chapter</div><div class="text-sm">23:00:00</div></span></div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="empty-panel">Chapters</button>
+              <div id="empty-panel" role="tabpanel">
+                <div role="region">
+                  <a href="#">Placeholder</a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname.startsWith("/novel/") && pathname.includes("chapter-")) {
       state.openedChapters.push(pathname);
       state.chapterRequests[pathname] = (state.chapterRequests[pathname] ?? 0) + 1;
 
@@ -454,5 +601,62 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     const res = await compileBookBySlug(offlineDir, "tiny", { engine: "native", logger });
     assert.equal(res.chapterCount, 1);
     assert.equal(res.validation?.valid, true);
+  });
+
+  it("handles hidden sticky headers without false WxSessionError while rejecting logged-out headers", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
+    await page.goto(`${baseUrl}/hidden-header-authed-scroll`, { waitUntil: "domcontentloaded" });
+    await page.evaluate(() => window.scrollTo(0, 600));
+    const scrollOk = await ensureWxLoggedIn(page, { logger, maxReloads: 0, throwOnFailure: true });
+    assert.equal(scrollOk, true);
+
+    await page.goto(`${baseUrl}/hidden-header-authed-stuck`, { waitUntil: "domcontentloaded" });
+    const stuckOk = await ensureWxLoggedIn(page, { logger, maxReloads: 0, throwOnFailure: true });
+    assert.equal(stuckOk, true);
+
+    await page.goto(`${baseUrl}/hidden-header-logged-out`, { waitUntil: "domcontentloaded" });
+    await assert.rejects(
+      () => ensureWxLoggedIn(page, { logger, maxReloads: 0, throwOnFailure: true }),
+      WxSessionError,
+    );
+  });
+
+  it("extracts chapters from the active MUI tabpanel, reverses Newest order, and unlocks earliest wait chapter", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+    const { openChaptersTabAndUnfold, extractChapterList } = await import("../src/wx/bookPage.js");
+
+    state.openedChapters = [];
+    const res = await goBook(context, page, `${baseUrl}/novel/real-wx`, { logger });
+    assert.equal(res.status, "unlocked");
+    assert.equal(res.totalChapters, 3);
+    assert.equal(res.ownedCount, 1);
+    assert.equal(res.unlockedCount, 1);
+    assert.deepEqual(state.openedChapters, ["/novel/real-wx/rw-chapter-2"]);
+
+    await page.goto(`${baseUrl}/novel/real-wx`, { waitUntil: "domcontentloaded" });
+    await openChaptersTabAndUnfold(page, { logger });
+    const chapters = await extractChapterList(page, { isFreeForAll: false });
+    assert.deepEqual(
+      chapters.map((c) => c.slug),
+      ["rw-chapter-1", "rw-chapter-2", "rw-chapter-3"],
+    );
+    assert.equal(chapters[1].title, "Chapter 2 – The Awakening");
+    assert.equal(chapters[1].isWait, true);
+    assert.equal(chapters[0].isOwned, true);
+    assert.ok(chapters[1].volume?.includes("Volume 1"));
+    assert.ok(chapters[2].volume?.includes("Volume 2"));
+  });
+
+  it("throws instead of silently succeeding when 0 chapters are extracted despite free chapters available", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
+    await assert.rejects(
+      () => goBook(context, page, `${baseUrl}/novel/empty-chapters`, { logger }),
+      /No chapters extracted/,
+    );
   });
 });

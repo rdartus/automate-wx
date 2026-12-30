@@ -19,11 +19,13 @@ export const WX_BOOK_SELECTORS = {
     { role: "tab", name: "^chapters$" },
     { role: "tab", name: "chapters" },
   ] as SelectorChain,
-  volumeHeadersCss: "#novel-tabs h3, div[role='tabpanel'] h3",
+  volumeHeadersCss: "#novel-tabs h3, div[role='tabpanel']:not(.visibility-hidden) h3",
   chapterLinks: [
+    { css: 'div[role="tabpanel"]:not(.visibility-hidden) div[role="region"] a[href]' },
     { css: 'div[role="tabpanel"] div[role="region"] a[href]' },
+    { css: 'div[role="tabpanel"]:not(.visibility-hidden) div:has(> h3) a[href]' },
     { css: 'div[role="tabpanel"] div:has(> h3) a[href]' },
-    { css: 'div[role="tabpanel"] a[href*="/chapter"]' },
+    { css: 'div[role="tabpanel"]:not(.visibility-hidden) a[href*="chapter"]:not([data-testid="chapter-number"])' },
   ] as SelectorChain,
   title: [
     { css: "h1" },

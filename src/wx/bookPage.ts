@@ -157,23 +157,85 @@ export async function openChaptersTabAndUnfold(
   options: { logger?: StructuredLogger; humanizer?: Humanizer } = {},
 ): Promise<void> {
   const { logger, humanizer } = options;
+  const expectedPath = new URL(page.url()).pathname.replace(/\/+$/, "");
 
   const tab = await findFirstVisible(page, WX_BOOK_SELECTORS.chaptersTab, {
     timeoutMs: 10_000,
   });
+  let controlledPanelId = await tab.locator
+    .getAttribute("aria-controls")
+    .catch(() => null);
+
   if (humanizer) {
     await humanizer.click(page, tab.locator);
   } else {
     await tab.locator.click();
   }
 
-  await page.waitForTimeout(400);
+  if (!controlledPanelId) {
+    controlledPanelId = await tab.locator
+      .getAttribute("aria-controls")
+      .catch(() => null);
+  }
 
-  const headers = page.locator(WX_BOOK_SELECTORS.volumeHeadersCss);
-  const headerCount = await headers.count();
+  // Wait for the Chapters tabpanel content to mount (headers or chapter links).
+  const hasControlledPanel = Boolean(
+    controlledPanelId &&
+      (await page
+        .locator(`[id="${controlledPanelId}"]`)
+        .count()
+        .catch(() => 0)) > 0,
+  );
+  const activePanelSelector = hasControlledPanel
+    ? `[id="${controlledPanelId}"]`
+    : 'div[role="tabpanel"]:not(.visibility-hidden):not([hidden])';
+
+  const panelLocator =
+    hasControlledPanel
+      ? page.locator(`[id="${controlledPanelId}"]`).first()
+      : (await page
+            .locator('div[role="tabpanel"]:not(.visibility-hidden):not([hidden])')
+            .count()
+            .catch(() => 0)) > 0
+        ? page
+            .locator('div[role="tabpanel"]:not(.visibility-hidden):not([hidden])')
+            .first()
+        : page;
+
+  await page
+    .locator(
+      `${activePanelSelector} h3, ${activePanelSelector} div[role="region"] a[href], ${activePanelSelector} a[href*="chapter"]:not([data-testid="chapter-number"])`,
+    )
+    .first()
+    .waitFor({ state: "attached", timeout: 3_000 })
+    .catch(async () => {
+      await page.waitForTimeout(400);
+    });
+
+  let headers = panelLocator.locator("h3");
+  let headerCount = await headers.count();
+  if (headerCount === 0) {
+    headers = page.locator(WX_BOOK_SELECTORS.volumeHeadersCss);
+    headerCount = await headers.count();
+  }
+
   let clickedCount = 0;
 
-  for (let i = 0; i < headerCount; i += 1) {
+  // Iterate bottom-to-top so expanding lower volumes never shifts the layout of
+  // upper volume headers while clicking.
+  for (let i = headerCount - 1; i >= 0; i -= 1) {
+    const currentPath = new URL(page.url()).pathname.replace(/\/+$/, "");
+    if (currentPath !== expectedPath) {
+      logger?.error(
+        "BOOK_UNFOLD_DRIFT",
+        `Unexpected navigation to ${page.url()} while unfolding volumes (expected ${expectedPath})`,
+        { url: page.url() },
+      );
+      throw new Error(
+        `Unexpected navigation to ${page.url()} while unfolding volumes`,
+      );
+    }
+
     const header = headers.nth(i);
     const shouldExpand = await header
       .evaluate((el) => {
@@ -208,13 +270,56 @@ export async function openChaptersTabAndUnfold(
       continue;
     }
 
-    if (humanizer) {
-      await humanizer.click(page, header);
-    } else {
-      await header.click();
-    }
+    const innerButton = header.locator("button[aria-expanded]");
+    const ancestorButton = header.locator(
+      "xpath=ancestor::button[@aria-expanded][1]",
+    );
+    const trigger =
+      (await innerButton.count().catch(() => 0)) > 0
+        ? innerButton.first()
+        : (await ancestorButton.count().catch(() => 0)) > 0
+          ? ancestorButton.first()
+          : header;
+
+    const hasAriaExpanded =
+      (await trigger.getAttribute("aria-expanded").catch(() => null)) !== null;
+
+    // Use Playwright's actionability-checked click instead of raw-coordinate
+    // humanizer mouse moves so animating accordions cannot shift a chapter link
+    // underneath the click target.
+    await trigger.click();
     clickedCount += 1;
-    await page.waitForTimeout(150);
+    if (humanizer) {
+      await humanizer.delay(120, 260);
+    }
+
+    if (hasAriaExpanded) {
+      const handle = await trigger.elementHandle().catch(() => null);
+      if (handle) {
+        await page
+          .waitForFunction(
+            (el) => el.getAttribute("aria-expanded") === "true",
+            handle,
+            { timeout: 1_500 },
+          )
+          .catch(() => undefined);
+        await handle.dispose().catch(() => undefined);
+      }
+    } else {
+      await page.waitForTimeout(150);
+    }
+  }
+
+  const finalPath = new URL(page.url()).pathname.replace(/\/+$/, "");
+  if (finalPath !== expectedPath) {
+    logger?.error(
+      "BOOK_UNFOLD_DRIFT",
+      `Unexpected navigation to ${page.url()} after unfolding volumes (expected ${expectedPath})`,
+      { url: page.url() },
+    );
+    throw new Error(
+      `Unexpected navigation to ${page.url()} while unfolding volumes`,
+    );
   }
 
   logger?.debug(
@@ -222,6 +327,9 @@ export async function openChaptersTabAndUnfold(
     `Inspected ${headerCount} volume header(s), expanded ${clickedCount}`,
     { url: page.url() },
   );
+
+  // Scroll back to top so the sticky header stays visible for subsequent pages.
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
 
   await waitForDomStable(page, { logger, settleDelay: 800 });
 
@@ -240,15 +348,51 @@ export async function extractChapterList(
   const isFreeForAll = Boolean(options.isFreeForAll);
   const pageUrl = page.url();
 
-  const rawItems = await page.evaluate(() => {
-    const panel = document.querySelector('div[role="tabpanel"]') || document;
+  const { items: rawItems, isNewestFirst } = await page.evaluate(() => {
+    const allPanels = Array.from(
+      document.querySelectorAll('div[role="tabpanel"]'),
+    );
+    const allTabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const selectedTab =
+      allTabs.find(
+        (t) =>
+          t.getAttribute("aria-selected") === "true" &&
+          /chapters/i.test(t.textContent || ""),
+      ) ||
+      allTabs.find((t) => /chapters/i.test(t.textContent || "")) ||
+      allTabs.find((t) => t.getAttribute("aria-selected") === "true");
+    const controlledId = selectedTab?.getAttribute("aria-controls");
+    const controlledPanel = controlledId
+      ? document.getElementById(controlledId)
+      : null;
+    const visiblePanel = allPanels.find((p) => {
+      if (p.classList.contains("visibility-hidden") || p.hasAttribute("hidden")) {
+        return false;
+      }
+      const style = window.getComputedStyle(p);
+      return (
+        style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        p.getBoundingClientRect().height > 0
+      );
+    });
+    const panel = controlledPanel || visiblePanel || allPanels[0] || document;
+
     const regionLinks = Array.from(
       panel.querySelectorAll('div[role="region"] a[href]'),
     );
     const headingLinks =
       regionLinks.length > 0
         ? regionLinks
-        : Array.from(panel.querySelectorAll("div a[href]"));
+        : Array.from(
+            panel.querySelectorAll(
+              'div a[href]:not([data-testid="chapter-number"])',
+            ),
+          );
+
+    const isNewestFirst = Array.from(panel.querySelectorAll("button")).some(
+      (btn) => /^newest$/i.test((btn.textContent || "").trim()),
+    );
 
     const seen = new Set<string>();
     const results: Array<{
@@ -266,7 +410,10 @@ export async function extractChapterList(
       if (!href || href.startsWith("#") || seen.has(href)) {
         continue;
       }
-      if (!/\/chapter/i.test(href) && !anchor.closest('[role="region"]')) {
+      const isChapterHref =
+        /(?:\/|-)chapter(?:[-_/0-9]|$)/i.test(href) ||
+        /^\/novel\/[^/]+\/[^/]+/i.test(href);
+      if (!isChapterHref && !anchor.closest('[role="region"]')) {
         continue;
       }
       seen.add(href);
@@ -274,6 +421,7 @@ export async function extractChapterList(
       // Inline checks avoid inner named functions (which esbuild/tsx wraps with
       // `__name(...)`, causing ReferenceError inside browser page.evaluate()).
       const badgeOnlyRe = /^(owned|wait|free|locked|vip|advance)$/i;
+      const dateOrCountRe = /^\d{4}\.\d{2}\.\d{2}$|^[·•\s\d]+$/;
 
       // Extract the chapter title from non-badge elements/text tokens so words like
       // "Free", "Wait", "Owned", or "VIP" inside a real chapter title are preserved intact.
@@ -308,6 +456,7 @@ export async function extractChapterList(
       }
       const text = textParts.join(" ").trim();
       const candidateEls = Array.from(anchor.querySelectorAll("span, div, p"));
+      let firstNonBadgeLeaf: Element | undefined;
       let firstNonBadgeChild: Element | undefined;
       for (const el of candidateEls) {
         const elTitle = (el.getAttribute("title") || "").toLowerCase();
@@ -320,12 +469,26 @@ export async function extractChapterList(
           continue;
         }
         const t = (el.textContent || "").replace(/\s+/g, " ").trim();
-        if (t.length > 0 && !badgeOnlyRe.test(t)) {
+        if (!t || badgeOnlyRe.test(t)) {
+          continue;
+        }
+        if (
+          !firstNonBadgeLeaf &&
+          (el.tagName === "SPAN" || el.tagName === "P") &&
+          el.children.length === 0 &&
+          !dateOrCountRe.test(t)
+        ) {
+          firstNonBadgeLeaf = el;
+        }
+        if (!firstNonBadgeChild) {
           firstNonBadgeChild = el;
+        }
+        if (firstNonBadgeLeaf && firstNonBadgeChild) {
           break;
         }
       }
       const rawTitle = (
+        firstNonBadgeLeaf?.textContent ||
         firstNonBadgeChild?.textContent ||
         titleParts.join(" ") ||
         text
@@ -347,15 +510,20 @@ export async function extractChapterList(
 
       // Walk up to find the nearest volume heading (h3)
       let volume: string | undefined;
-      let cursor: Element | null = anchor.closest('[role="region"]') || anchor.parentElement;
-      if (cursor) {
-        const prevHeading = cursor.previousElementSibling;
-        if (prevHeading && /H[234]/.test(prevHeading.tagName)) {
-          volume = (prevHeading.textContent || "").replace(/\s+/g, " ").trim() || undefined;
-        } else {
-          const parentH3 = cursor.parentElement?.querySelector(":scope > h3");
-          if (parentH3) {
-            volume = (parentH3.textContent || "").replace(/\s+/g, " ").trim() || undefined;
+      const accordionH3 = anchor.closest(".MuiAccordion-root")?.querySelector("h3");
+      if (accordionH3) {
+        volume = (accordionH3.textContent || "").replace(/\s+/g, " ").trim() || undefined;
+      } else {
+        let cursor: Element | null = anchor.closest('[role="region"]') || anchor.parentElement;
+        if (cursor) {
+          const prevHeading = cursor.previousElementSibling;
+          if (prevHeading && /H[234]/.test(prevHeading.tagName)) {
+            volume = (prevHeading.textContent || "").replace(/\s+/g, " ").trim() || undefined;
+          } else {
+            const parentH3 = cursor.parentElement?.querySelector(":scope > h3");
+            if (parentH3) {
+              volume = (parentH3.textContent || "").replace(/\s+/g, " ").trim() || undefined;
+            }
           }
         }
       }
@@ -371,8 +539,12 @@ export async function extractChapterList(
       });
     }
 
-    return results;
+    return { items: results, isNewestFirst };
   });
+
+  if (isNewestFirst && rawItems.length > 1) {
+    rawItems.reverse();
+  }
 
   return rawItems.map((item, idx) => {
     const absoluteUrl = new URL(item.href, pageUrl).href;

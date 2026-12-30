@@ -108,6 +108,61 @@ export interface EnsureWxLoggedInOptions {
   throwOnFailure?: boolean;
 }
 
+async function revealStickyHeaderIfHidden(page: Page): Promise<void> {
+  const needsScrollReset = await page
+    .evaluate(() => {
+      if (window.scrollY > 0) {
+        return true;
+      }
+      const header = document.querySelector("#header, header");
+      if (!header) {
+        return false;
+      }
+      return window.getComputedStyle(header).visibility === "hidden";
+    })
+    .catch(() => false);
+
+  if (!needsScrollReset) {
+    return;
+  }
+
+  await page
+    .evaluate(() => {
+      window.scrollTo(0, 0);
+    })
+    .catch(() => undefined);
+  await page.waitForTimeout(250).catch(() => undefined);
+}
+
+async function hasHiddenHeaderSessionIndicator(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() => {
+      const header = document.querySelector("#header, header");
+      if (!header) {
+        return false;
+      }
+      if (window.getComputedStyle(header).visibility !== "hidden") {
+        return false;
+      }
+      const buttons = Array.from(header.querySelectorAll("button"));
+      const hasLoginButton = buttons.some((btn) => {
+        const text = (btn.textContent || "").trim();
+        const ariaLabel = (btn.getAttribute("aria-label") || "").trim();
+        return /^log\s*in$/i.test(text) || /^log\s*in$/i.test(ariaLabel);
+      });
+      if (hasLoginButton) {
+        return false;
+      }
+      // Never use "profile nav" here: WX renders it even when logged out.
+      return Boolean(
+        header.querySelector(
+          'button[aria-label="VIP" i], button[aria-label="Notifications" i]',
+        ),
+      );
+    })
+    .catch(() => false);
+}
+
 export async function ensureWxLoggedIn(
   page: Page,
   options: EnsureWxLoggedInOptions = {},
@@ -117,8 +172,12 @@ export async function ensureWxLoggedIn(
   const isLoggedIn = await ensureConditionOrReload(
     page,
     async () => {
+      await revealStickyHeaderIfHidden(page);
       const check = await isAnyVisible(page, WX_SESSION_INDICATORS, 1_500);
-      return check.visible;
+      if (check.visible) {
+        return true;
+      }
+      return hasHiddenHeaderSessionIndicator(page);
     },
     { maxReloads, logger },
   );

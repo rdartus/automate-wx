@@ -125,6 +125,16 @@ export async function goBook(
   await openChaptersTabAndUnfold(page, { logger, humanizer });
   const chapters = await extractChapterList(page, { isFreeForAll: false });
   const totalChapters = chapters.length;
+  if (totalChapters === 0) {
+    logger?.error(
+      "BOOK_CHAPTERS_EMPTY",
+      `No chapters extracted from "${slug}" Chapters tab despite ${status.freeCount} free chapter(s) available`,
+      { url, data: { free_available: status.freeCount } },
+    );
+    throw new Error(
+      `No chapters extracted from "${slug}" Chapters tab despite ${status.freeCount} free chapter(s) available`,
+    );
+  }
   const ownedCount = chapters.filter((c) => c.isOwned).length;
   const waitChapters = chapters.filter((c) => c.isWait);
 
