@@ -10,6 +10,7 @@ import {
   createRunId,
   loadCoreRuntimeConfig,
   pruneOldRuns,
+  resolveAngleBackend,
   runSannysoftCheck,
 } from "@rdartus/patchright-kit";
 
@@ -22,6 +23,7 @@ const RECYCLE_EVERY = 10;
 
 export async function main(): Promise<void> {
   const runtime = loadCoreRuntimeConfig();
+  const resolvedAngle = await resolveAngleBackend(runtime.angleBackend);
   const runId = createRunId();
   const logger = new StructuredLogger({
     runId,
@@ -50,9 +52,14 @@ export async function main(): Promise<void> {
     status: "START",
     message: "Starting automate-wx run",
     data: {
-      version: "1.0.0",
+      version: "1.1.0",
       headful: runtime.headful,
       gpu_mode: runtime.gpuMode,
+      angle_backend: resolvedAngle.backend,
+      angle_backend_source: resolvedAngle.source,
+      ...(resolvedAngle.vendorId ? { gpu_vendor_id: resolvedAngle.vendorId } : {}),
+      ...(resolvedAngle.drmNode ? { gpu_drm_node: resolvedAngle.drmNode } : {}),
+      trace_enabled: runtime.traceEnabled,
       use_dev_shm: runtime.useDevShm,
       profile_dir: runtime.profileDir,
       artifacts_dir: diagnostics.runDir,
@@ -74,6 +81,7 @@ export async function main(): Promise<void> {
     viewport: { width: 1920, height: 1080 },
     viewportVariance: { width: 12, height: 8 },
     gpuMode: runtime.gpuMode,
+    angleBackend: resolvedAngle.backend,
     useDevShm: runtime.useDevShm,
   });
 
@@ -82,7 +90,9 @@ export async function main(): Promise<void> {
   let detachEvents = attachPageEvents(currentPage, logger);
   let hadError = false;
 
-  await diagnostics.startTracing(currentContext);
+  if (runtime.traceEnabled) {
+    await diagnostics.startTracing(currentContext);
+  }
 
   try {
     await login(currentPage, currentContext, config.site, {
@@ -130,7 +140,9 @@ export async function main(): Promise<void> {
           currentContext = recycled.context;
           currentPage = recycled.page;
           detachEvents = attachPageEvents(currentPage, logger);
-          await diagnostics.startTracing(currentContext);
+          if (runtime.traceEnabled) {
+            await diagnostics.startTracing(currentContext);
+          }
         }
       }
     }
@@ -141,7 +153,11 @@ export async function main(): Promise<void> {
     await checkout(currentPage, config.site);
 
     if (runtime.runSannysoftCheck) {
-      await runSannysoftCheck(currentPage, logger);
+      await runSannysoftCheck(currentPage, logger, {
+        diagnostics,
+        captureOnWarn: true,
+        alwaysCapture: runtime.logLevel !== "info",
+      });
     }
 
     logger.event({
@@ -154,7 +170,8 @@ export async function main(): Promise<void> {
     hadError = true;
     throw error;
   } finally {
-    const persistTrace = hadError || runtime.logLevel === "trace";
+    const persistTrace =
+      runtime.traceEnabled && (hadError || runtime.logLevel === "trace");
     await diagnostics.stopTracing(currentContext, persistTrace);
     detachEvents();
     await browserManager.close();

@@ -1,4 +1,4 @@
-ARG RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1
+ARG RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1.2
 
 # ---------- Build ----------
 FROM --platform=$BUILDPLATFORM node:22-bookworm AS builder

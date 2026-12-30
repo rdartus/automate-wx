@@ -1,6 +1,6 @@
 {
   "name": "automate-wx",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,7 +18,7 @@
     "format": "prettier --write ."
   },
   "dependencies": {
-    "@rdartus/patchright-kit": "^1.0.0",
+    "@rdartus/patchright-kit": "^1.2.0",
     "dotenv": "^17.2.0",
     "execa": "^9.6.1",
     "patchright": "1.61.1"

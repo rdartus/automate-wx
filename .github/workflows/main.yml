@@ -118,7 +118,7 @@ jobs:
           secrets: |
             npm_token=${{ secrets.GITHUB_TOKEN }}
           build-args: |
-            RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1
+            RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1.2
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=automate-wx
