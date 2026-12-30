@@ -1,0 +1,21 @@
+{
+  "unlock": [
+    "https://wx.example.com/novel/example-book"
+  ],
+  "novels": [
+    {
+      "url": "https://wx.example.com/novel/completed-example-book",
+      "adapter": "wx",
+      "enabled": true,
+      "lang": "en"
+    },
+    {
+      "url": "https://lightnovelworld.net/novel/shadow-slave/",
+      "adapter": "themesia",
+      "enabled": true,
+      "startChapter": 1,
+      "endChapter": 5,
+      "lang": "en"
+    }
+  ]
+}

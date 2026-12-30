@@ -1,117 +1,105 @@
-export function normalizeMarkdown(
-    markdown: string,
-): string {
+/**
+ * Normalizes rendered Markdown while preserving leading indentation
+ * (nested lists, 4-space footnote continuations), fenced code blocks,
+ * and Pandoc hard line breaks (`\\\n`).
+ */
+export function normalizeMarkdown(markdown: string): string {
+  const rawLines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const lines: string[] = [];
+  let inFence = false;
+  let previousBlank = false;
 
-    const lines =
-        markdown
-            .replace(/\r\n/g, "\n")
-            .split("\n");
+  for (const rawLine of rawLines) {
+    const trimmedStart = rawLine.trimStart();
 
-    const output: string[] = [];
-
-    let previousBlank = false;
-
-    for (let line of lines) {
-
-        //----------------------------------------
-        // Trim fin de ligne
-        //----------------------------------------
-
-        line =
-            line.replace(/[ \t]+$/g, "");
-
-        //----------------------------------------
-        // Trim début des lignes vides
-        //----------------------------------------
-
-        if (
-            line.trim() === ""
-        ) {
-
-            if (!previousBlank) {
-
-                output.push("");
-
-            }
-
-            previousBlank = true;
-
-            continue;
-
-        }
-
-        previousBlank = false;
-
-        //----------------------------------------
-        // espaces avant ponctuation
-        //----------------------------------------
-
-        line =
-            line.replace(/\s+([,.;!?])/g, "$1");
-
-        //----------------------------------------
-        // doubles espaces
-        //----------------------------------------
-
-        line =
-            line.replace(/[ ]{2,}/g, " ");
-
-        output.push(line);
-
+    if (/^(`{3,}|~{3,})/.test(trimmedStart)) {
+      inFence = !inFence;
+      lines.push(rawLine.replace(/[ \t]+$/g, ""));
+      previousBlank = false;
+      continue;
     }
 
-    //----------------------------------------
-    // lignes vides avant ---
-    //----------------------------------------
+    if (inFence) {
+      lines.push(rawLine);
+      previousBlank = false;
+      continue;
+    }
 
-    for (
-        let i = 0;
-        i < output.length;
-        i++
+    // Preserve Pandoc hard line breaks (single trailing backslash) and remove trailing spaces/tabs
+    const line = rawLine.replace(/[ \t]+$/g, "");
+
+    if (line.trim() === "") {
+      if (!previousBlank) {
+        lines.push("");
+      }
+      previousBlank = true;
+      continue;
+    }
+
+    previousBlank = false;
+    lines.push(line);
+  }
+
+  // Collapse duplicate scene breaks (`---`), excess blank lines, and drop leading/trailing ones
+  const deduped: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line === "") {
+      if (deduped.length > 0 && deduped[deduped.length - 1] !== "") {
+        deduped.push("");
+      }
+      continue;
+    }
+    if (line.trim() === "---") {
+      // Find last non-blank emitted line
+      let prevIdx = deduped.length - 1;
+      while (prevIdx >= 0 && deduped[prevIdx] === "") {
+        prevIdx -= 1;
+      }
+      if (prevIdx < 0 || deduped[prevIdx].trim() === "---") {
+        continue;
+      }
+      if (deduped.length > 0 && deduped[deduped.length - 1] !== "") {
+        deduped.push("");
+      }
+      deduped.push("---");
+      continue;
+    }
+    deduped.push(line);
+  }
+
+  // Trim leading/trailing blanks and trailing `---`
+  while (deduped.length > 0 && (deduped[0] === "" || deduped[0].trim() === "---")) {
+    deduped.shift();
+  }
+  while (
+    deduped.length > 0 &&
+    (deduped[deduped.length - 1] === "" ||
+      deduped[deduped.length - 1].trim() === "---")
+  ) {
+    deduped.pop();
+  }
+
+  // Ensure blank lines before footnote definitions and after scene breaks
+  const output: string[] = [];
+  for (let i = 0; i < deduped.length; i += 1) {
+    const line = deduped[i];
+    const prev = output[output.length - 1];
+
+    if (
+      /^\[\^[^\]]+\]:/.test(line) &&
+      prev !== undefined &&
+      prev !== ""
     ) {
-
-        if (
-            output[i] === "---"
-            &&
-            i > 0
-            &&
-            output[i - 1] !== ""
-        ) {
-
-            output.splice(i, 0, "");
-
-            i++;
-
-        }
-
+      output.push("");
     }
 
-    //----------------------------------------
-    // lignes vides avant footnotes
-    //----------------------------------------
-
-    for (
-        let i = 0;
-        i < output.length;
-        i++
-    ) {
-
-        if (
-            output[i].startsWith("[^")
-            &&
-            i > 0
-            &&
-            output[i - 1] !== ""
-        ) {
-
-            output.splice(i, 0, "");
-
-            i++;
-
-        }
-
+    if (prev !== undefined && prev.trim() === "---" && line !== "") {
+      output.push("");
     }
 
-    return output.join("\n").trim() + "\n";
+    output.push(line);
+  }
 
+  return `${output.join("\n").trim()}\n`;
 }

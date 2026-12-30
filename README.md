@@ -1,69 +1,63 @@
 # automate-wx
 
-## Dev Container
-### Opencode
+Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markdown incrémental et génération d'eBooks EPUB3) mutualisée avec [`store-relay`](../store-relay) via **`@rdartus/patchright-kit` (`^1.4.0`)** et **`ghcr.io/rdartus/patchright-gpu-runtime:1.4`**.
 
-```shell
-# Crée le dossier temporaire dans votre configuration de conteneur
-mkdir -p /d/Code/automate-wx/.devcontainer/tmp
+## Architecture
 
-# Copie votre vrai fichier d'authentification à cet endroit
-cp ~/.local/share/opencode/auth.json /d/Code/automate-wx/.devcontainer/tmp/auth.json
-```
+- **Socle mutualisé (`@rdartus/patchright-kit`)** : navigateur furtif (`StealthBrowserManager`), cycle de vie (`withStealthBrowserSession`), écritures atomiques (`writeFileAtomic` / `writeJsonAtomic`), retry exponentiel (`retryWithBackoff`), helpers CLI, `Humanizer` (dont `simulateReading`), cookies, détection Cloudflare Managed Challenge / Turnstile (`detectHumanIntervention`, `isCloudflareInterstitialTitle`) et relais humain noVNC (`waitForHumanIntervention`).
+- **Adaptateurs multi-sites (`src/sites/`)** :
+  - `wx` : authentification requise, déblocage quotidien, statuts/timers, accordéons intelligents via `aria-expanded`, détection de paywall.
+  - `themesia` : thèmes WordPress Themesia / LightNovelWorld (ex. `lightnovelworld.net`), sans login ni unlock quotidien, extraction `.sertoinfo` / `.sertoauth` / `.sertogenre` / `.sersys` / `.eplister`, remise en ordre chronologique (`3286 → 1`), filtrage des blocs pubs via `excludeSelectors`, pacing conservateur (`2.5–5.5 s` + scroll de lecture naturel).
+  - `generic` : adaptateur extensible par sélecteurs CSS personnalisés (`selectors` dans `list.json`).
+- **Moteur HTML → Markdown (`src/markdown/`)** : parseur HTML pur Node, échappement sûr Pandoc (`<System>`, `$50`, `*`, `_`), `excludeSelectors` sans mutation DOM, footnotes préfixées par chapitre, tableaux pipe, listes imbriquées, blocs de code, `<hr>`, `<br>` → `\\\n`.
+- **Moteurs eBook / EPUB3 (`src/ebook/`)** : `manifest.json` incrémental crash-safe, `pandocEngine.ts` (version-aware Pandoc 2.x/3.x) et `nativeEngine.ts` (EPUB3 pur Node.js avec fallback automatique `auto`).
 
-### Other
-The container reads environment variables from the process that launches VS Code, not from the shell inside the container.
+## Configuration
 
-Recommended options on Linux:
+1. Copier `list.example.json` vers `list.json` (ou définir `WX_CONFIG_FILE`).
+   - `unlock` : liste des URLs WX à débloquer chaque jour (check-in / checkout / ouverture des chapitres gratuits).
+   - `novels` : tableau d'objets de romans multi-sites à scraper et compiler en EPUB3 (`url` obligatoire, plus options `adapter`, `slug`, `enabled`, `lang`, `startChapter`, `endChapter`, `maxChapters`, `selectors`, etc.).
+   - L'URL racine WX est déduite automatiquement de `unlock` / `novels` (ou configurable via `WX_SITE_URL` / `SITE_URL`).
+2. Copier `.env.example` vers `.env`.
+   - `DRY_RUN` vaut **`false` par défaut** dans `automate-wx` pour préserver le CronJob quotidien WX.
+   - `EBOOK_ENABLED` vaut **`true` par défaut** : toute entrée active dans `novels` est traitée automatiquement (désactivable globalement via `EBOOK_ENABLED=false`).
 
-1. Start VS Code from a terminal where the variables are exported.
-2. Or put them in a host-level env file, for example `~/.config/environment.d/automate-wx.conf`.
+## Commandes
 
-Example:
-```ini
-SITE_URL=https://example.com
-USER_WX=xxx
-PASSWORD_WX=xxx
-```
-
-After changing the variables, run `Dev Containers: Rebuild and Reopen in Container`.
-
-If you prefer a repo-local file, create `.devcontainer/devcontainer.env` and keep it untracked.
-
-## create / bindmount list.json
-``` json
-{
-    "site" : "urltosite",
-    "books" : [
-        "url to book",
-        "url to book"
-    ]
-}
-```
-
-## Commands
-
-Install dependencies:
 ```bash
 npm install
-```
-
-Build the TypeScript project:
-```bash
+npm run typecheck
 npm run build
-```
+npm test
 
-Run the automation script:
-```bash
+# Run principal (check-in/unlock WX si configuré + pipeline eBook si EBOOK_ENABLED=true)
 npm start
+
+# Compilation EPUB3 hors-ligne (sans Chrome)
+npm run ebook:build -- --slug shadow-slave --engine auto
+
+# Scraping multi-site avec plage de chapitres (ex. LightNovelWorld / Shadow Slave)
+npm run ebook:sync -- \
+  --book https://lightnovelworld.net/novel/shadow-slave/ \
+  --adapter themesia \
+  --start-chapter 1 \
+  --end-chapter 5
 ```
 
-Run in watch mode during development:
+## Sites protégés par Cloudflare (Docker + iGPU + noVNC)
+
+Le bot ne contourne **jamais** un challenge Cloudflare/Turnstile : il détecte l'interstitiel (`Just a moment...`, `#challenge-stage`, `.cf-turnstile`) et :
+- échoue proprement avec captures de diagnostic si `REMOTE_UI_ENABLED=0` ;
+- met en pause et attend votre validation humaine dans le navigateur si `REMOTE_UI_ENABLED=1` (via noVNC sur `:6080`), puis sauvegarde automatiquement les cookies.
+
+Exemple sur hôte Linux avec iGPU (`/dev/dri/renderD128`) :
+
 ```bash
-npm run dev
+docker compose -f compose.yaml -f compose.gpu.yaml run --rm --service-ports \
+  -e APP_ENTRY=dist/ebook-cli.js \
+  -e REMOTE_UI_ENABLED=1 \
+  -e HUMAN_INTERVENTION_TIMEOUT=5m \
+  automate-wx
 ```
 
-Install Playwright browsers if needed:
-```bash
-npx playwright install
-```
+(Ou en lançant directement `node dist/ebook-cli.js sync --book https://lightnovelworld.net/novel/shadow-slave/ --adapter themesia --start-chapter 1 --end-chapter 5` à l'intérieur du conteneur avec `PLAYWRIGHT_HEADFUL=1`, `BROWSER_GPU_MODE=hardware` et `REMOTE_UI_ENABLED=1`.)

@@ -5,13 +5,16 @@ dist/
 
 list.json
 
-# Playwright
+# Runtime state & outputs
+user_data/
+artifacts/
+ebooks/
+secrets/
+.env
+
+# Playwright / test outputs
 /test-results/
 /playwright-report/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
-
-user_data/
-artifacts/
-.env

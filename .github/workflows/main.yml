@@ -8,6 +8,7 @@ on:
       - "v*"
     paths:
       - "src/**"
+      - "tests/**"
       - "package*.json"
       - "tsconfig.json"
       - "dockerfile"
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "tests/**"
       - "package*.json"
       - "tsconfig.json"
       - "dockerfile"
@@ -50,11 +52,19 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Install Google Chrome and pandoc for tests
+        run: |
+          npx patchright install chrome --with-deps
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends pandoc
+
       - name: Typecheck
         run: npm run typecheck
 
       - name: Build
         run: npm run build
+
+      - name: Run unit and E2E tests
+        run: npm test
 
   docker:
     needs: verify
@@ -90,7 +100,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=automate-wx
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
-            org.opencontainers.image.description=Wx chapter opener powered by @rdartus/patchright-kit and patchright-gpu-runtime
+            org.opencontainers.image.description=Wx chapter opener and EPUB3 generator powered by @rdartus/patchright-kit and patchright-gpu-runtime
           tags: |
             type=raw,value=${{ steps.ver.outputs.version }}
             type=raw,value=${{ steps.ver.outputs.major_minor }}
@@ -118,7 +128,7 @@ jobs:
           secrets: |
             npm_token=${{ secrets.GITHUB_TOKEN }}
           build-args: |
-            RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1.2
+            RUNTIME_IMAGE=ghcr.io/rdartus/patchright-gpu-runtime:1.4
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=automate-wx

@@ -1,0 +1,383 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import {
+  NativeEpubEngine,
+  PandocEpubEngine,
+  buildPandocArgs,
+  compileBookToEpub,
+  createEpubZip,
+  inspectZipEntries,
+  markdownToXhtmlFragment,
+  parsePandocVersion,
+  parseSimpleMetadataYaml,
+  readZipEntryBuffer,
+  renderPandocMetadataYaml,
+  resolveBookBuildInputs,
+  resolveEpubEngine,
+  validateEpubBuffer,
+  writeBookManifest,
+  type BookManifest,
+  type PandocExecRunner,
+} from "../src/ebook/index.js";
+import {
+  cleanBookTitle,
+  detectImageFormat,
+  extractBookSlug,
+  parseBookStatusTexts,
+} from "../src/wx/bookPage.js";
+
+describe("bookPage pure helpers", () => {
+  it("sanitizes book slugs safely against traversal", () => {
+    assert.equal(
+      extractBookSlug("https://wx.example.com/novel/sss-class-revival-hunter"),
+      "sss-class-revival-hunter",
+    );
+    assert.equal(
+      extractBookSlug("https://wx.example.com/novel/..%2Fetc%2Fpasswd"),
+      "etc-passwd",
+    );
+    assert.throws(() => extractBookSlug("https://wx.example.com/"));
+  });
+
+  it("cleans book titles and parses WX status badges", () => {
+    assert.equal(
+      cleanBookTitle("Renegade Immortal - WX", "fallback"),
+      "Renegade Immortal",
+    );
+    assert.deepEqual(parseBookStatusTexts(["Free for all chapters"]), {
+      isFreeForAll: true,
+      freeCount: 0,
+      isTimerBlocking: false,
+    });
+    assert.deepEqual(parseBookStatusTexts(["2 free chapters", "23:00:00"]), {
+      isFreeForAll: false,
+      freeCount: 2,
+      timer: "23:00:00",
+      isTimerBlocking: false,
+    });
+    assert.deepEqual(parseBookStatusTexts(["1 free chapter", "14:22:05"]), {
+      isFreeForAll: false,
+      freeCount: 1,
+      timer: "14:22:05",
+      isTimerBlocking: true,
+    });
+  });
+
+  it("detects image format from magic bytes", () => {
+    assert.equal(detectImageFormat(Buffer.from([0xff, 0xd8, 0xff, 0xe0])).ext, "jpg");
+    assert.equal(
+      detectImageFormat(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])).ext,
+      "png",
+    );
+    assert.equal(
+      detectImageFormat(Buffer.from("RIFF\x00\x00\x00\x00WEBP", "ascii")).ext,
+      "webp",
+    );
+  });
+});
+
+describe("EPUB metadata YAML & XHTML conversion", () => {
+  it("escapes YAML scalars safely and round-trips through parseSimpleMetadataYaml", () => {
+    const yaml = renderPandocMetadataYaml({
+      slug: "my-novel",
+      title: 'The "Sword": Path\\Zero',
+      author: "Li Mu",
+      translator: "Translator X",
+      description: "Line 1\nLine 2: #not-a-comment",
+      tags: ["Xianxia", "Action"],
+      lang: "en",
+      sourceUrl: "https://example.com/novel/my-novel",
+    });
+
+    const parsed = parseSimpleMetadataYaml(yaml, "fallback");
+    assert.equal(parsed.title, 'The "Sword": Path\\Zero');
+    assert.equal(parsed.author, "Li Mu");
+    assert.equal(parsed.description, "Line 1\nLine 2: #not-a-comment");
+    assert.deepEqual(parsed.tags, ["Xianxia", "Action"]);
+    assert.equal(parsed.lang, "en");
+  });
+
+  it("converts Markdown with footnotes, tables, code, lists, and escapes to valid XHTML5", () => {
+    const md = `# Chapter 1: A & B
+
+Hello **world** and *friend* with ~~old~~ \`x < y\` and note[^ch1-1].
+
+Line A\\
+Line B
+
+| K | V |
+| --- | --- |
+| HP | 100 |
+
+- One
+  - Two
+
+---
+
+[^ch1-1]: Footnote body with [link](https://example.org).
+`;
+    const result = markdownToXhtmlFragment(md, "Fallback");
+    assert.equal(result.title, "Chapter 1: A & B");
+    assert.ok(result.bodyHtml.includes("<h1>Chapter 1: A &amp; B</h1>"));
+    assert.ok(result.bodyHtml.includes("<strong>world</strong>"));
+    assert.ok(result.bodyHtml.includes("<em>friend</em>"));
+    assert.ok(result.bodyHtml.includes("<del>old</del>"));
+    assert.ok(result.bodyHtml.includes("<code>x &lt; y</code>"));
+    assert.ok(result.bodyHtml.includes("Line A<br/>Line B"));
+    assert.ok(result.bodyHtml.includes("<table><thead>"));
+    assert.ok(result.bodyHtml.includes('epub:type="noteref"'));
+    assert.ok(result.bodyHtml.includes('epub:type="footnotes"'));
+    assert.ok(result.bodyHtml.includes('id="fn-ch1-1"'));
+    assert.ok(!result.bodyHtml.includes("<hr/>\n<section"));
+  });
+});
+
+describe("NativeEpubEngine & incremental manifest builder", () => {
+  it("builds a valid EPUB3 archive (manifest + legacy layouts) and skips unchanged rebuilds", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "wx-epub-native-"));
+    try {
+      const bookDir = path.join(tmpDir, "books", "demo-novel");
+      const chaptersDir = path.join(bookDir, "chapters");
+      const epubsDir = path.join(tmpDir, "epubs");
+      await mkdir(chaptersDir, { recursive: true });
+
+      const ch1 = `# Chapter 1: Beginning\n\nOnce upon a time[^ch0001-1].\n\n---\n\n[^ch0001-1]: First note.\n`;
+      const ch2 = `# Chapter 2: Journey\n\nThey travelled far across the <System> valley for $50.\n`;
+      await writeFile(path.join(chaptersDir, "0001-ch-1.md"), ch1, "utf8");
+      await writeFile(path.join(chaptersDir, "0002-ch-2.md"), ch2, "utf8");
+
+      // Tiny valid 1x1 JPEG bytes header stub for cover
+      const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00]);
+      await writeFile(path.join(bookDir, "cover.jpg"), fakeJpeg);
+
+      const manifest: BookManifest = {
+        version: 1,
+        slug: "demo-novel",
+        sourceUrl: "https://example.com/novel/demo-novel",
+        metadata: {
+          slug: "demo-novel",
+          title: "Demo Novel",
+          author: "Author A",
+          lang: "en",
+          tags: ["Fantasy"],
+        },
+        coverFile: "cover.jpg",
+        updatedAt: new Date().toISOString(),
+        chapters: [
+          { index: 1, slug: "ch-1", url: "https://example.com/1", title: "Chapter 1", filename: "0001-ch-1.md", status: "ok" },
+          { index: 2, slug: "ch-2", url: "https://example.com/2", title: "Chapter 2", filename: "0002-ch-2.md", status: "ok" },
+        ],
+      };
+      await writeBookManifest(bookDir, manifest);
+
+      const first = await compileBookToEpub(bookDir, { epubsDir, engine: "native" });
+      assert.equal(first.skipped, false);
+      assert.equal(first.engine, "native");
+      assert.equal(first.chapterCount, 2);
+
+      // Inspect raw ZIP structure
+      const buf = await readFile(first.epubPath);
+      const validation = validateEpubBuffer(buf);
+      assert.equal(validation.valid, true);
+      assert.equal(validation.hasMimetypeFirst, true);
+      assert.equal(validation.mimetypeStoredUncompressed, true);
+
+      const entries = inspectZipEntries(buf);
+      const names = entries.map((e) => e.name);
+      assert.equal(entries[0].name, "mimetype");
+      assert.equal(entries[0].compressionMethod, 0);
+      assert.ok(names.includes("META-INF/container.xml"));
+      assert.ok(names.includes("OEBPS/content.opf"));
+      assert.ok(names.includes("OEBPS/nav.xhtml"));
+      assert.ok(names.includes("OEBPS/toc.ncx"));
+      assert.ok(names.includes("OEBPS/cover.xhtml"));
+      assert.ok(names.includes("OEBPS/images/cover.jpg"));
+
+      const opfText = readZipEntryBuffer(buf, entries.find((e) => e.name === "OEBPS/content.opf")!).toString("utf8");
+      assert.ok(opfText.includes("<dc:title>Demo Novel</dc:title>"));
+      assert.ok(opfText.includes('<meta name="cover" content="cover-image"/>'));
+
+      // Second run without changes should skip
+      const second = await compileBookToEpub(bookDir, { epubsDir, engine: "native" });
+      assert.equal(second.skipped, true);
+
+      // Force rebuild works
+      const forced = await compileBookToEpub(bookDir, { epubsDir, engine: "native", force: true });
+      assert.equal(forced.skipped, false);
+
+      // Legacy flat layout compatibility
+      const legacyDir = path.join(tmpDir, "legacy", "old-novel");
+      await mkdir(legacyDir, { recursive: true });
+      await writeFile(path.join(legacyDir, "0001.md"), "# Old Ch 1\n\nLegacy content.\n", "utf8");
+      await writeFile(path.join(legacyDir, "metadata.yaml"), '---\ntitle: "Old Novel"\nauthor: "Old Auth"\nlang: en\n---\n', "utf8");
+      const legacyInput = await resolveBookBuildInputs(legacyDir);
+      assert.equal(legacyInput.layout, "legacy");
+      assert.equal(legacyInput.metadata.title, "Old Novel");
+      assert.equal(legacyInput.chapters.length, 1);
+
+      const legacyRes = await compileBookToEpub(legacyDir, { epubsDir, engine: "native" });
+      assert.equal(legacyRes.chapterCount, 1);
+      assert.ok(legacyRes.validation?.valid);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PandocEpubEngine (mocked runner)", () => {
+  it("parses Pandoc versions and emits version-aware flags", () => {
+    const v3 = parsePandocVersion("pandoc 3.1.11\nFeatures: +server");
+    const v2 = parsePandocVersion("pandoc 2.19.2");
+    assert.deepEqual(v3, { raw: "3.1", major: 3, minor: 1 });
+    assert.deepEqual(v2, { raw: "2.19", major: 2, minor: 19 });
+
+    const argsV3 = buildPandocArgs({
+      chapterFiles: ["/a/0001.md"],
+      metadataFile: "/tmp/meta.yaml",
+      cssFile: "/tmp/styles.css",
+      coverFile: "/a/cover.jpg",
+      outputFile: "/out/book.epub",
+      pandocVersion: v3!,
+    });
+    assert.ok(argsV3.includes("--split-level=1"));
+    assert.ok(argsV3.includes("--file-scope"));
+    assert.ok(argsV3.some((a) => a.includes("-tex_math_dollars")));
+    assert.ok(argsV3.includes("--epub-cover-image=/a/cover.jpg"));
+
+    const argsV2 = buildPandocArgs({
+      chapterFiles: ["/a/0001.md"],
+      metadataFile: "/tmp/meta.yaml",
+      cssFile: "/tmp/styles.css",
+      outputFile: "/out/book.epub",
+      pandocVersion: v2!,
+    });
+    assert.ok(argsV2.includes("--epub-chapter-level=1"));
+  });
+
+  it("auto mode falls back to native when pandoc is unavailable and pandoc mode throws", async () => {
+    const missingRunner: PandocExecRunner = async () => {
+      const err = new Error("spawn pandoc ENOENT") as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    };
+
+    const autoEngine = await resolveEpubEngine("auto", { pandocRunner: missingRunner });
+    assert.equal(autoEngine.name, "native");
+
+    await assert.rejects(
+      () => resolveEpubEngine("pandoc", { pandocRunner: missingRunner }),
+      /not installed/i,
+    );
+  });
+
+  it("executes mocked Pandoc 3.x and validates generated EPUB archive", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "wx-pandoc-mock-"));
+    try {
+      const bookDir = path.join(tmpDir, "book");
+      await mkdir(bookDir, { recursive: true });
+      await writeFile(path.join(bookDir, "0001.md"), "# Ch 1\n\nContent here.\n", "utf8");
+      const input = await resolveBookBuildInputs(bookDir);
+      const capturedArgs: string[] = [];
+
+      const validZip = createEpubZip([
+        { name: "mimetype", data: Buffer.from("application/epub+zip", "ascii"), store: true },
+        { name: "META-INF/container.xml", data: Buffer.from("<container/>", "utf8") },
+        { name: "OEBPS/content.opf", data: Buffer.from("<package/>", "utf8") },
+        { name: "OEBPS/ch1.xhtml", data: Buffer.from("<html/>", "utf8") },
+      ]);
+
+      const mockRunner: PandocExecRunner = async (args) => {
+        if (args[0] === "--version") {
+          return { stdout: "pandoc 3.2.0\n", stderr: "", exitCode: 0 };
+        }
+        capturedArgs.push(...args);
+        const outIdx = args.indexOf("-o");
+        await writeFile(args[outIdx + 1], validZip);
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+
+      const engine = new PandocEpubEngine(mockRunner);
+      const outPath = path.join(tmpDir, "out.epub");
+      const validation = await engine.build(input, outPath);
+      assert.equal(validation.valid, true);
+      assert.ok(capturedArgs.includes("--split-level=1"));
+      assert.ok(capturedArgs.includes("-t"));
+      assert.ok(capturedArgs.includes("epub3"));
+      const written = await readFile(outPath);
+      assert.ok(written.length > 0);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("NativeEpubEngine smoke check", () => {
+  it("exposes isAvailable() === true", async () => {
+    const engine = new NativeEpubEngine();
+    assert.equal(await engine.isAvailable(), true);
+  });
+});
+
+describe("PandocEpubEngine (real binary when available)", () => {
+  it("compiles a valid EPUB3 with real pandoc, cover, footnotes, and escaped YAML", async (t) => {
+    const engine = new PandocEpubEngine();
+    if (!(await engine.isAvailable())) {
+      t.skip("pandoc not installed locally");
+      return;
+    }
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "wx-pandoc-real-"));
+    try {
+      const bookDir = path.join(tmpDir, "books", "pandoc-smoke");
+      const chaptersDir = path.join(bookDir, "chapters");
+      const epubsDir = path.join(tmpDir, "epubs");
+      await mkdir(chaptersDir, { recursive: true });
+
+      const ch1 = `# Chapter 1: Dawn\n\nGain \\<System> buff for \\$50[^ch0001-1].\n\n---\n\n[^ch0001-1]: First note.\n`;
+      const ch2 = `# Chapter 2: Dusk\n\nSecond chapter with another note[^ch0002-1].\n\n---\n\n[^ch0002-1]: Second note.\n`;
+      await writeFile(path.join(chaptersDir, "0001-dawn.md"), ch1, "utf8");
+      await writeFile(path.join(chaptersDir, "0002-dusk.md"), ch2, "utf8");
+
+      const png1x1 = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      await writeFile(path.join(bookDir, "cover.png"), png1x1);
+
+      const manifest: BookManifest = {
+        version: 1,
+        slug: "pandoc-smoke",
+        sourceUrl: "https://example.com/novel/pandoc-smoke",
+        metadata: {
+          slug: "pandoc-smoke",
+          title: 'Pandoc "Smoke": Path\\One',
+          author: "Test Author",
+          lang: "en",
+          tags: ["Test"],
+        },
+        coverFile: "cover.png",
+        updatedAt: new Date().toISOString(),
+        chapters: [
+          { index: 1, slug: "dawn", url: "https://example.com/1", title: "Chapter 1: Dawn", filename: "0001-dawn.md", status: "ok" },
+          { index: 2, slug: "dusk", url: "https://example.com/2", title: "Chapter 2: Dusk", filename: "0002-dusk.md", status: "ok" },
+        ],
+      };
+      await writeBookManifest(bookDir, manifest);
+
+      const res = await compileBookToEpub(bookDir, { epubsDir, engine: "pandoc" });
+      assert.equal(res.engine, "pandoc");
+      assert.equal(res.skipped, false);
+      assert.equal(res.validation?.valid, true);
+      assert.equal(res.validation?.hasMimetypeFirst, true);
+      assert.equal(res.validation?.mimetypeStoredUncompressed, true);
+      assert.equal(res.validation?.hasContainerXml, true);
+      assert.equal(res.validation?.hasOpf, true);
+      assert.ok((res.validation?.xhtmlCount ?? 0) >= 2);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

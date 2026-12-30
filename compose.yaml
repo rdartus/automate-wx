@@ -1,0 +1,24 @@
+services:
+  automate-wx:
+    image: automate-wx:local
+    build:
+      context: .
+      dockerfile: dockerfile
+    env_file:
+      - .env
+    environment:
+      PROFILE_DIR: /app/user_data
+      ARTIFACTS_DIR: /app/artifacts
+      EBOOK_DIR: /app/ebooks
+      SESSION_COOKIES_FILE: /app/secrets/cookies.json
+      COOKIE_OWNER_UID: "${HOST_UID:-1000}"
+      COOKIE_OWNER_GID: "${HOST_GID:-1000}"
+    ports:
+      - "127.0.0.1:${REMOTE_UI_PORT:-6080}:6080"
+    shm_size: "2gb"
+    volumes:
+      - ./user_data:/app/user_data
+      - ./artifacts:/app/artifacts
+      - ./ebooks:/app/ebooks
+      - ./secrets:/app/secrets
+      - ./list.json:/config/list.json:ro

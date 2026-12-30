@@ -1,0 +1,64 @@
+import type { SelectorChain } from "@rdartus/patchright-kit";
+
+export const WX_REWARD_SELECTORS = {
+  checkinButton: [
+    { role: "button", name: "^got\\s+it$" },
+  ] as SelectorChain,
+  dailyRewardsPath: "manage/subscriptions/daily-rewards",
+  activeRewardButtons: [
+    { css: "#app div.mx-auto > div.flex div:nth-child(2) button:not(:disabled)" },
+    { css: "main button:not(:disabled):has-text('Claim')" },
+  ] as SelectorChain,
+  activeRewardButtonCss:
+    "#app div.mx-auto > div.flex div:nth-child(2) button:not(:disabled)",
+} as const;
+
+export const WX_BOOK_SELECTORS = {
+  statusTextsCss: "div span[role='status'] ~ span div[class*=text]",
+  chaptersTab: [
+    { role: "tab", name: "^chapters$" },
+    { role: "tab", name: "chapters" },
+  ] as SelectorChain,
+  volumeHeadersCss: "#novel-tabs h3, div[role='tabpanel'] h3",
+  chapterLinks: [
+    { css: 'div[role="tabpanel"] div[role="region"] a[href]' },
+    { css: 'div[role="tabpanel"] div:has(> h3) a[href]' },
+    { css: 'div[role="tabpanel"] a[href*="/chapter"]' },
+  ] as SelectorChain,
+  title: [
+    { css: "h1" },
+    { css: 'meta[property="og:title"]' },
+  ] as SelectorChain,
+  authorCss: [
+    'meta[name="author"]',
+    'a[href*="/author/"]',
+    '[class*="author"]',
+  ],
+  cover: [
+    { css: 'img[src^="https://cdn.wx.example.com/images/covers/"]' },
+    { css: 'img[src*="/covers/"]' },
+    { css: 'meta[property="og:image"]' },
+  ] as SelectorChain,
+} as const;
+
+export const WX_CHAPTER_SELECTORS = {
+  content: [
+    { css: "div.prose" },
+    { css: "#chapter-content" },
+    { css: "article .chapter-content" },
+    { css: "main article" },
+  ] as SelectorChain,
+  title: [
+    { css: "h1" },
+    { css: "h2" },
+    { css: "h4" },
+    { css: '[class*="chapter-title"]' },
+  ] as SelectorChain,
+  paywallIndicators: [
+    { text: "Unlock Chapter" },
+    { text: "Subscribe to VIP" },
+    { text: "Advance Chapters" },
+    { text: "Buy with Karma" },
+    { css: "div[title='wait']" },
+  ] as SelectorChain,
+} as const;

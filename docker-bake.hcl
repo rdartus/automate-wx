@@ -1,9 +1,9 @@
 target "default" {
   context = "."
   dockerfile = "dockerfile"
-  annotations = ["org.opencontainers.image.description=Wx chapter opener powered by @rdartus/patchright-kit and patchright-gpu-runtime"]
+  annotations = ["org.opencontainers.image.description=Wx chapter opener and EPUB3 generator powered by @rdartus/patchright-kit and patchright-gpu-runtime"]
   args = {
-    RUNTIME_IMAGE = "ghcr.io/rdartus/patchright-gpu-runtime:1.2"
+    RUNTIME_IMAGE = "ghcr.io/rdartus/patchright-gpu-runtime:1.4"
   }
   tags = ["ghcr.io/rdartus/automate-wx:latest"]
   platforms = ["linux/amd64"]

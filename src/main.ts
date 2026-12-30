@@ -1,187 +1,313 @@
 import "dotenv/config";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
-  DiagnosticsCollector,
-  Humanizer,
-  SecretValue,
-  StealthBrowserManager,
-  StructuredLogger,
-  attachPageEvents,
-  createRunId,
-  loadCoreRuntimeConfig,
-  pruneOldRuns,
-  resolveAngleBackend,
-  runSannysoftCheck,
+  buildRuntimeLogData,
+  isDirectExecution,
+  saveCookiesToFile,
+  withStealthBrowserSession,
 } from "@rdartus/patchright-kit";
-
-import { loadConfig } from "./config.js";
 import { login } from "./auth.js";
-import { checkin, checkout } from "./reward.js";
 import { goBook } from "./book.js";
+import {
+  loadConfig,
+  loadWxRuntimeConfig,
+  resolveWxSiteUrl,
+  type NovelSourceConfig,
+} from "./config.js";
+import { compileBookBySlug, scrapeBookToMarkdown } from "./ebook/index.js";
+import { checkin, checkout } from "./reward.js";
+import { resolveSiteAdapter } from "./sites/registry.js";
 
-const RECYCLE_EVERY = 10;
-
-export async function main(): Promise<void> {
-  const runtime = loadCoreRuntimeConfig();
-  const resolvedAngle = await resolveAngleBackend(runtime.angleBackend);
-  const runId = createRunId();
-  const logger = new StructuredLogger({
-    runId,
-    artifactsDir: runtime.artifactsDir,
-    logLevel: runtime.logLevel,
-  });
-
-  if (process.env.USER_WX) {
-    logger.registerSecret(new SecretValue(process.env.USER_WX));
-  }
-  if (process.env.PASSWORD_WX) {
-    logger.registerSecret(new SecretValue(process.env.PASSWORD_WX));
-  }
-
-  const diagnostics = new DiagnosticsCollector(
-    runtime.artifactsDir,
-    runId,
-    logger,
-  );
-  const humanizer = new Humanizer({ enabled: runtime.humanize });
-
-  await pruneOldRuns(runtime.artifactsDir, runtime.artifactsRetentionRuns);
-
-  logger.event({
-    step: "RUN_START",
-    status: "START",
-    message: "Starting automate-wx run",
-    data: {
-      version: "1.1.0",
-      headful: runtime.headful,
-      gpu_mode: runtime.gpuMode,
-      angle_backend: resolvedAngle.backend,
-      angle_backend_source: resolvedAngle.source,
-      ...(resolvedAngle.vendorId ? { gpu_vendor_id: resolvedAngle.vendorId } : {}),
-      ...(resolvedAngle.drmNode ? { gpu_drm_node: resolvedAngle.drmNode } : {}),
-      trace_enabled: runtime.traceEnabled,
-      use_dev_shm: runtime.useDevShm,
-      profile_dir: runtime.profileDir,
-      artifacts_dir: diagnostics.runDir,
-    },
-  });
-
-  const config = await loadConfig();
-  logger.info("CONFIG_LOADED", `Loaded config with ${config.books.length} book(s)`, {
-    url: config.site,
-    data: { book_count: config.books.length },
-  });
-
-  const browserManager = new StealthBrowserManager({
-    profileDir: runtime.profileDir,
-    channel: "chrome",
-    headless: !runtime.headful,
-    locale: "fr-FR",
-    timezoneId: "Europe/Paris",
-    viewport: { width: 1920, height: 1080 },
-    viewportVariance: { width: 12, height: 8 },
-    gpuMode: runtime.gpuMode,
-    angleBackend: resolvedAngle.backend,
-    useDevShm: runtime.useDevShm,
-  });
-
-  let { context: currentContext, page: currentPage } =
-    await browserManager.launch();
-  let detachEvents = attachPageEvents(currentPage, logger);
-  let hadError = false;
-
-  if (runtime.traceEnabled) {
-    await diagnostics.startTracing(currentContext);
-  }
-
+function readAppVersion(): string {
   try {
-    await login(currentPage, currentContext, config.site, {
-      logger,
-      humanizer,
-      diagnostics,
-    });
-
-    logger.info("CHECKIN_START", "Running daily check-in", { url: config.site });
-    await checkin(currentPage, config.site);
-
-    logger.info("CHECKOUT_START", "Running initial rewards checkout", {
-      url: config.site,
-    });
-    await checkout(currentPage, config.site);
-
-    for (let i = 0; i < config.books.length; i += 1) {
-      const book = config.books[i];
-      try {
-        logger.info(
-          "BOOK_START",
-          `Processing book ${i + 1}/${config.books.length}`,
-          { url: book },
-        );
-        await goBook(currentContext, currentPage, book);
-      } catch (error) {
-        hadError = true;
-        const err = error instanceof Error ? error : new Error(String(error));
-        const artifacts = await diagnostics.captureBundle(
-          currentPage,
-          `book_err_${i + 1}`,
-        );
-        logger.error("BOOK_ERROR", `Automation failed on book: ${err.message}`, {
-          url: currentPage.url(),
-          error_type: err.name,
-          artifacts,
-        });
-        throw error;
-      } finally {
-        if ((i + 1) % RECYCLE_EVERY === 0 && i < config.books.length - 1) {
-          logger.info("BROWSER_RECYCLE", "Recycling Chrome to free memory");
-          await diagnostics.stopTracing(currentContext, false);
-          detachEvents();
-          const recycled = await browserManager.recycle();
-          currentContext = recycled.context;
-          currentPage = recycled.page;
-          detachEvents = attachPageEvents(currentPage, logger);
-          if (runtime.traceEnabled) {
-            await diagnostics.startTracing(currentContext);
-          }
-        }
-      }
-    }
-
-    logger.info("CHECKOUT_FINAL", "Running final rewards checkout", {
-      url: config.site,
-    });
-    await checkout(currentPage, config.site);
-
-    if (runtime.runSannysoftCheck) {
-      await runSannysoftCheck(currentPage, logger, {
-        diagnostics,
-        captureOnWarn: true,
-        alwaysCapture: runtime.logLevel !== "info",
-      });
-    }
-
-    logger.event({
-      step: "RUN_COMPLETE",
-      status: "SUCCESS",
-      url: currentPage.url(),
-      message: "automate-wx run completed successfully",
-    });
-  } catch (error) {
-    hadError = true;
-    throw error;
-  } finally {
-    const persistTrace =
-      runtime.traceEnabled && (hadError || runtime.logLevel === "trace");
-    await diagnostics.stopTracing(currentContext, persistTrace);
-    detachEvents();
-    await browserManager.close();
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(here, "../package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+    return pkg.version || "unknown";
+  } catch {
+    return "unknown";
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+export async function main(): Promise<void> {
+  const version = readAppVersion();
+  const runtime = loadWxRuntimeConfig();
+  const config = await loadConfig();
+
+  const activeNovels = config.novels.filter((n) => n.enabled !== false);
+  const wxSiteUrl = resolveWxSiteUrl(config);
+  const needsWxAuth =
+    Boolean(wxSiteUrl) &&
+    (config.unlock.length > 0 ||
+      (runtime.ebookEnabled &&
+        activeNovels.some(
+          (n) =>
+            resolveSiteAdapter(n.url, {
+              adapter: n.adapter ?? runtime.ebookAdapter,
+              wxSiteUrl: wxSiteUrl,
+            }).capabilities.requiresAuth,
+        )));
+
+  await withStealthBrowserSession(
+    {
+      runtime,
+      secrets: [process.env.USER_WX, process.env.PASSWORD_WX],
+      applyJitter: true,
+      loadCookies: true,
+      runSannysoftOnStart: false,
+    },
+    async (session) => {
+      const { logger, diagnostics, humanizer } = session;
+
+      logger.event({
+        step: "RUN_START",
+        status: "START",
+        url: wxSiteUrl,
+        message: "Starting automate-wx run",
+        data: buildRuntimeLogData(runtime, session.resolvedAngle, diagnostics, {
+          version,
+          dry_run: runtime.wxDryRun,
+          unlock_count: config.unlock.length,
+          novel_count: activeNovels.length,
+          requires_wx_auth: needsWxAuth,
+          recycle_every_books: runtime.recycleEveryBooks,
+          ebook_enabled: runtime.ebookEnabled,
+          ebook_engine: runtime.ebookEngine,
+          ebook_adapter: runtime.ebookAdapter,
+          ebook_dir: runtime.ebookDir,
+        }),
+      });
+
+      const bookErrors: Array<{ url: string; message: string }> = [];
+      const completedDuringRun = new Set<string>();
+      let unlockedTotal = 0;
+
+      if (needsWxAuth && wxSiteUrl) {
+        await login(session.page, session.context, wxSiteUrl, {
+          logger,
+          humanizer,
+          diagnostics,
+          humanIntervention: session.humanIntervention,
+          saveCookiesFile: runtime.saveSessionCookies
+            ? runtime.sessionCookiesFile
+            : undefined,
+          cookieOwnerUid: runtime.cookieOwnerUid,
+          cookieOwnerGid: runtime.cookieOwnerGid,
+        });
+
+        if (config.unlock.length > 0) {
+          logger.info("CHECKIN_START", "Running daily check-in", { url: wxSiteUrl });
+          await checkin(session.page, wxSiteUrl, {
+            logger,
+            humanizer,
+            dryRun: runtime.wxDryRun,
+          });
+
+          logger.info("CHECKOUT_START", "Running initial rewards checkout", {
+            url: wxSiteUrl,
+          });
+          await checkout(session.page, wxSiteUrl, {
+            logger,
+            humanizer,
+            dryRun: runtime.wxDryRun,
+          });
+
+          for (let i = 0; i < config.unlock.length; i += 1) {
+            const book = config.unlock[i];
+            try {
+              logger.info(
+                "BOOK_START",
+                `Unlocking book ${i + 1}/${config.unlock.length}`,
+                { url: book },
+              );
+              const result = await goBook(session.context, session.page, book, {
+                logger,
+                humanizer,
+                dryRun: runtime.wxDryRun,
+              });
+              unlockedTotal += result.unlockedCount;
+              if (result.status === "fully_owned" || result.status === "free") {
+                completedDuringRun.add(book);
+              }
+            } catch (error) {
+              session.markError();
+              const err = error instanceof Error ? error : new Error(String(error));
+              const artifacts = await diagnostics.captureBundle(
+                session.page,
+                `book_err_${i + 1}`,
+              );
+              bookErrors.push({ url: book, message: err.message });
+              logger.error("BOOK_ERROR", `Automation failed on book: ${err.message}`, {
+                url: session.page.url(),
+                error_type: err.name,
+                artifacts,
+              });
+            }
+
+            if (
+              (i + 1) % runtime.recycleEveryBooks === 0 &&
+              i < config.unlock.length - 1
+            ) {
+              await session.recycle();
+              await session.restoreSessionCookies();
+            }
+          }
+
+          logger.info("CHECKOUT_FINAL", "Running final rewards checkout", {
+            url: wxSiteUrl,
+          });
+          await checkout(session.page, wxSiteUrl, {
+            logger,
+            humanizer,
+            dryRun: runtime.wxDryRun,
+          }).catch((error) => {
+            session.markError();
+            const message = error instanceof Error ? error : new Error(String(error));
+            bookErrors.push({ url: wxSiteUrl, message: `final checkout: ${message.message}` });
+            logger.error("CHECKOUT_FINAL_ERROR", message.message, { url: session.page.url() });
+          });
+        }
+      }
+
+      // Multi-site eBook scraping & EPUB3 compilation pipeline (driven by `novels`)
+      const ebookErrors: Array<{ url: string; message: string }> = [];
+      let epubsBuilt = 0;
+
+      if (runtime.ebookEnabled) {
+        const ebookTargets = new Map<string, NovelSourceConfig>();
+
+        if (runtime.ebookAutoScrapeCompleted) {
+          for (const url of completedDuringRun) {
+            ebookTargets.set(url, { url, adapter: "wx" });
+          }
+        }
+        for (const novel of activeNovels) {
+          ebookTargets.set(novel.url, novel);
+        }
+
+        for (const target of ebookTargets.values()) {
+          try {
+            const scraped = await scrapeBookToMarkdown(
+              session.page,
+              session.context,
+              {
+                bookUrl: target.url,
+                ebooksDir: runtime.ebookDir,
+                adapter: target.adapter ?? runtime.ebookAdapter,
+                wxSiteUrl: wxSiteUrl,
+                slugOverride: target.slug,
+                customSelectors: target.selectors,
+                lang: target.lang ?? runtime.ebookLang,
+                startChapter: target.startChapter,
+                endChapter: target.endChapter,
+                maxChapters: target.maxChapters ?? runtime.ebookMaxChaptersPerRun,
+                recycleEveryChapters: runtime.ebookRecycleEveryChapters,
+                chapterDelayMinMs:
+                  target.chapterDelayMinMs ?? runtime.ebookChapterDelayMinMs,
+                chapterDelayMaxMs:
+                  target.chapterDelayMaxMs ?? runtime.ebookChapterDelayMaxMs,
+                includeImages: target.includeImages ?? runtime.ebookIncludeImages,
+                dryRun: runtime.wxDryRun,
+                logger,
+                humanizer,
+                diagnostics,
+                humanIntervention: session.humanIntervention,
+                saveCookiesFile: runtime.saveSessionCookies
+                  ? runtime.sessionCookiesFile
+                  : undefined,
+                cookieOwnerUid: runtime.cookieOwnerUid,
+                cookieOwnerGid: runtime.cookieOwnerGid,
+                onRecycleBrowser: async () => {
+                  const recycled = await session.recycle();
+                  await session.restoreSessionCookies();
+                  return recycled;
+                },
+              },
+            );
+
+            if (!runtime.wxDryRun) {
+              const built = await compileBookBySlug(runtime.ebookDir, scraped.slug, {
+                engine: runtime.ebookEngine,
+                force: runtime.ebookForceRebuild,
+                lang: target.lang ?? runtime.ebookLang,
+                logger,
+              });
+              if (!built.skipped) {
+                epubsBuilt += 1;
+              }
+            }
+          } catch (error) {
+            session.markError();
+            const message = error instanceof Error ? error.message : String(error);
+            ebookErrors.push({ url: target.url, message });
+            logger.error("EBOOK_PIPELINE_ERROR", message, { url: target.url });
+          }
+        }
+      }
+
+      if (runtime.saveSessionCookies) {
+        await saveCookiesToFile(
+          session.context,
+          runtime.sessionCookiesFile,
+          logger,
+          {
+            mergeWithExisting: true,
+            pruneExpired: true,
+            ownerUid: runtime.cookieOwnerUid,
+            ownerGid: runtime.cookieOwnerGid,
+            ...(needsWxAuth
+              ? {
+                  storeMetadata: {
+                    storeId: "wx",
+                    verified: true,
+                    status: "AUTHENTICATED",
+                  },
+                }
+              : {}),
+          },
+        ).catch(() => undefined);
+      }
+
+      if (runtime.runSannysoftCheck) {
+        const { runSannysoftCheck } = await import("@rdartus/patchright-kit");
+        await runSannysoftCheck(session.page, logger, {
+          diagnostics,
+          captureOnWarn: true,
+          alwaysCapture: runtime.logLevel !== "info",
+        });
+      }
+
+      const totalErrors = bookErrors.length + ebookErrors.length;
+      logger.event({
+        step: "RUN_COMPLETE",
+        status: totalErrors > 0 ? "WARN" : "SUCCESS",
+        url: session.page.url(),
+        message:
+          totalErrors > 0
+            ? `automate-wx run completed with ${totalErrors} error(s)`
+            : "automate-wx run completed successfully",
+        data: {
+          unlocked_total: unlockedTotal,
+          epubs_built: epubsBuilt,
+          book_errors: bookErrors,
+          ebook_errors: ebookErrors,
+        },
+      });
+
+      if (totalErrors > 0) {
+        throw new Error(
+          `automate-wx completed with ${totalErrors} error(s): ${[...bookErrors, ...ebookErrors]
+            .map((e) => `${e.url}: ${e.message}`)
+            .join(" | ")}`,
+        );
+      }
+    },
+  );
+}
+
+if (isDirectExecution(import.meta.url)) {
   main().catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`${msg}\n`);

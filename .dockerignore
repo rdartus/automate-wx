@@ -1,5 +1,6 @@
 node_modules
 dist
+tests
 playwright-report
 test-results
 .git
@@ -9,3 +10,7 @@ test-results
 debug.png
 *.log
 user_data/
+artifacts/
+ebooks/
+secrets/
+.env

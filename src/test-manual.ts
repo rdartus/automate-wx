@@ -1,35 +1,53 @@
 // Manual debugging helper using the shared @rdartus/patchright-kit package.
 //
-// import {
-//   StealthBrowserManager,
-//   StructuredLogger,
-//   attachPageEvents,
-//   createRunId,
-// } from "@rdartus/patchright-kit";
-// import { loadConfig } from "./config.js";
-// import { login } from "./auth.js";
-//
-// async function run() {
-//   const config = await loadConfig();
-//   const logger = new StructuredLogger({
-//     runId: createRunId(),
-//     artifactsDir: "./artifacts",
-//     logLevel: "debug",
-//   });
-//   const browserManager = new StealthBrowserManager({
-//     profileDir: "./user_data",
-//     channel: "chrome",
-//     headless: false,
-//   });
-//   const { context, page } = await browserManager.launch();
-//   const detach = attachPageEvents(page, logger);
-//   try {
-//     await login(page, context, config.site, { logger });
-//   } finally {
-//     detach();
-//     await browserManager.close();
-//   }
-// }
-//
-// run().catch(console.error);
-export {};
+// Run with: npm run manual-test
+import "dotenv/config";
+import {
+  isDirectExecution,
+  withStealthBrowserSession,
+} from "@rdartus/patchright-kit";
+import { login } from "./auth.js";
+import {
+  loadConfig,
+  loadWxRuntimeConfig,
+  resolveWxSiteUrl,
+} from "./config.js";
+
+async function runManualDebug(): Promise<void> {
+  const runtime = loadWxRuntimeConfig({
+    ...process.env,
+    PLAYWRIGHT_HEADFUL: process.env.PLAYWRIGHT_HEADFUL ?? "1",
+    LOG_LEVEL: process.env.LOG_LEVEL ?? "debug",
+  });
+  const config = await loadConfig();
+  const siteUrl = resolveWxSiteUrl(config);
+  if (!siteUrl) {
+    throw new Error(
+      "Could not resolve WX site URL (add a WX URL in unlock/novels or set WX_SITE_URL)",
+    );
+  }
+
+  await withStealthBrowserSession(
+    {
+      runtime,
+      secrets: [process.env.USER_WX, process.env.PASSWORD_WX],
+      loadCookies: true,
+    },
+    async (session) => {
+      await login(session.page, session.context, siteUrl, {
+        logger: session.logger,
+        humanizer: session.humanizer,
+        diagnostics: session.diagnostics,
+        humanIntervention: session.humanIntervention,
+      });
+      await session.page.pause();
+    },
+  );
+}
+
+if (isDirectExecution(import.meta.url)) {
+  runManualDebug().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

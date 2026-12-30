@@ -1,154 +1,193 @@
-import { BrowserContext, Page } from "patchright";
-import { goChapter } from "./chapter.js";
-import { waitForDomStable } from "@rdartus/patchright-kit";
+import type { BrowserContext, Page } from "patchright";
+import {
+  waitForDomStable,
+  type Humanizer,
+  type StructuredLogger,
+} from "@rdartus/patchright-kit";
 import { ensureWxLoggedIn } from "./auth.js";
+import { goChapter } from "./chapter.js";
+import {
+  extractBookSlug,
+  extractChapterList,
+  openChaptersTabAndUnfold,
+  readBookStatus,
+} from "./wx/bookPage.js";
 
-// Timer affiché quand le prochain chapitre gratuit est disponible dans moins d'une heure
-// (la valeur "23:00:00" correspond au reset quotidien — dans ce cas on procède quand même)
-const TIMER_READY = "23:00:00";
+export type BookProcessStatus =
+  | "free"
+  | "fully_owned"
+  | "no_free_chapters"
+  | "waiting_timer"
+  | "unlocked"
+  | "dry_run";
+
+export interface BookProcessResult {
+  url: string;
+  slug: string;
+  status: BookProcessStatus;
+  freeAvailable: number;
+  unlockedCount: number;
+  ownedCount: number;
+  totalChapters: number;
+  timer?: string;
+}
+
+export interface GoBookOptions {
+  logger?: StructuredLogger;
+  humanizer?: Humanizer;
+  dryRun?: boolean;
+}
 
 export async function goBook(
-    context: BrowserContext,
-    page: Page,
-    url: string
-): Promise<void> {
+  context: BrowserContext,
+  page: Page,
+  url: string,
+  options: GoBookOptions = {},
+): Promise<BookProcessResult> {
+  const { logger, humanizer, dryRun = false } = options;
+  const slug = extractBookSlug(url);
 
-    console.log(`--------- Book : ${url} --------`);
+  logger?.info("BOOK_NAV", `Inspecting book ${slug}`, { url });
 
-    await page.goto(url, {
-        waitUntil: "domcontentloaded",
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await ensureWxLoggedIn(page, { logger });
+  await waitForDomStable(page, { logger });
+
+  const status = await readBookStatus(page, logger);
+
+  if (status.isFreeForAll) {
+    logger?.info("BOOK_FREE", `Book "${slug}" is free for all chapters — skipping`, {
+      url,
+      status: "SKIP",
     });
-    await ensureWxLoggedIn(page);
-    await waitForDomStable(page);
+    return {
+      url,
+      slug,
+      status: "free",
+      freeAvailable: 0,
+      unlockedCount: 0,
+      ownedCount: 0,
+      totalChapters: 0,
+    };
+  }
 
-    const statusTexts = page.locator(
-        "div span[role='status'] ~ span div[class*=text]"
+  if (status.freeCount < 1) {
+    logger?.info("BOOK_NO_FREE", `No free chapters available for "${slug}"`, {
+      url,
+      status: "SKIP",
+    });
+    return {
+      url,
+      slug,
+      status: "no_free_chapters",
+      freeAvailable: 0,
+      unlockedCount: 0,
+      ownedCount: 0,
+      totalChapters: 0,
+      ...(status.timer ? { timer: status.timer } : {}),
+    };
+  }
+
+  if (status.isTimerBlocking) {
+    logger?.info(
+      "BOOK_WAITING_TIMER",
+      `Next free chapter for "${slug}" ready in ${status.timer}`,
+      { url, status: "SKIP", data: { timer: status.timer } },
     );
+    return {
+      url,
+      slug,
+      status: "waiting_timer",
+      freeAvailable: status.freeCount,
+      unlockedCount: 0,
+      ownedCount: 0,
+      totalChapters: 0,
+      timer: status.timer,
+    };
+  }
 
+  await openChaptersTabAndUnfold(page, { logger, humanizer });
+  const chapters = await extractChapterList(page, { isFreeForAll: false });
+  const totalChapters = chapters.length;
+  const ownedCount = chapters.filter((c) => c.isOwned).length;
+  const waitChapters = chapters.filter((c) => c.isWait);
 
-    let statusCount = 0;
-
-    try {
-    // On attend max 3 secondes que l'élément soit présent dans le DOM
-    await statusTexts.first().waitFor({ state: 'attached', timeout: 10000 });
-    
-    // S'il est présent, on compte le nombre total
-    statusCount = await statusTexts.count();
-    } catch {
-    // En cas de timeout (élément absent), l'erreur est interceptée et statusCount reste à 0
-    console.log("Aucun statut trouvé sur la page.");
-    }
-    
-    let freeCount = 0;
-    let timer: string | undefined;
-
-    for (let i = 0; i < statusCount; i++) {
-        const text = (await statusTexts.nth(i).textContent())?.trim() ?? "";
-
-        // Livre entièrement gratuit
-        if (/^free for all chapters$/i.test(text)) {
-            console.log("Book is free, skip.");
-            return;
-        }
-
-        // "1 free chapter" ou "X free chapters"
-        const freeMatch = text.match(/^(\d+)\s+free chapters?$/i);
-
-        if (freeMatch) {
-            freeCount = Number(freeMatch[1]);
-            continue;
-        }
-
-        // Timer du type "20:58:10"
-        if (/^\d{2}:\d{2}:\d{2}$/.test(text)) {
-            timer = text;
-        }
-    }
-
-    if (freeCount < 1) {
-        console.log("No free chapters. Skip.");
-        return;
-    }
-
-    console.log(`${freeCount} free chapter${freeCount > 1 ? "s" : ""} available.`);
-
-    if (timer && timer !== TIMER_READY) {
-        console.log(`Next free chapter: ${timer}`);
-        return;
-    }
-
-    await page.getByRole("tab", {
-        name: /chapters/i,
-    }).click();
-
-    // await waitForDomStable(page);
-    const books = page.locator("#novel-tabs h3");
-    const bookCount = await books.count();
-    console.log(`Ufolding ${bookCount} books.`);
-    for (let i = 0; i < bookCount; i++) {
-        await books.nth(i).click();
-    }
-    // Attendre la fin des éventuelles requêtes déclenchées
-    await page.waitForLoadState("domcontentloaded").catch(() => { });
-    await page.waitForTimeout(3000);
-    // Filtre uniquement les éléments visibles, puis attend le premier
-    await waitForDomStable(page);
-    // Tous les chapitres
-
-    const chapters = page.locator('div[role="tabpanel"] div[role="region"] a')
-    // Ne fonctionne pas pour tmr
-    // // const chapters = page.locator('div[role="tabpanel"] div:has(> h3) a')
-
-    
-    console.log(`Wait 3 seconds for chapters to load`);
-    // await chapters.locator("visible=true").first().waitFor({
-    //     state: "visible",
-    //     timeout: 10000,
-    // });
-
-    await chapters.first().waitFor({
-        state: "visible",
-        timeout: 10000,
-    });
-    console.log(`Chapters Visible`);
-
-    const totalChapters = await chapters.count();
-
-    // Chapitres possédés
-    const ownedChapters = chapters.filter({
-        hasText: /owned/i,
-    });
-
-    const ownedCount = await ownedChapters.count();
-
-    if (ownedCount === totalChapters) {
-        console.log(
-            `Book fully owned (${ownedCount}/${totalChapters}). Skip.`
-        );
-        return;
-    }
-
-    console.log(
-        `${ownedCount}/${totalChapters} chapters already owned - opening free chapters...`
+  if (totalChapters > 0 && ownedCount === totalChapters) {
+    logger?.info(
+      "BOOK_FULLY_OWNED",
+      `Book "${slug}" is fully owned (${ownedCount}/${totalChapters})`,
+      { url, status: "SKIP", data: { owned_count: ownedCount, total_chapters: totalChapters } },
     );
+    return {
+      url,
+      slug,
+      status: "fully_owned",
+      freeAvailable: status.freeCount,
+      unlockedCount: 0,
+      ownedCount,
+      totalChapters,
+    };
+  }
 
-    // Chapitres gratuits à récupérer
-    const waitChapters = chapters.filter({
-        has: page.locator("div[title='wait']"),
+  const toOpen = waitChapters.slice(0, status.freeCount);
+  if (dryRun) {
+    logger?.info(
+      "BOOK_DRY_RUN",
+      `Dry-run: would unlock ${toOpen.length} chapter(s) for "${slug}"`,
+      {
+        url,
+        data: {
+          owned_count: ownedCount,
+          total_chapters: totalChapters,
+          would_open: toOpen.map((c) => c.url),
+        },
+      },
+    );
+    return {
+      url,
+      slug,
+      status: "dry_run",
+      freeAvailable: status.freeCount,
+      unlockedCount: 0,
+      ownedCount,
+      totalChapters,
+    };
+  }
+
+  logger?.info(
+    "BOOK_UNLOCKING",
+    `Unlocking ${toOpen.length} free chapter(s) for "${slug}" (${ownedCount}/${totalChapters} owned)`,
+    {
+      url,
+      data: {
+        owned_count: ownedCount,
+        total_chapters: totalChapters,
+        free_available: status.freeCount,
+        wait_count: waitChapters.length,
+      },
+    },
+  );
+
+  let unlockedCount = 0;
+  for (const chapter of toOpen) {
+    await goChapter(context, chapter.url, {
+      logger,
+      humanizer,
+      closeAfterOpen: true,
     });
-
-    const waitCount = await waitChapters.count();
-
-    for (let i = 0; i < Math.min(freeCount, waitCount); i++) {
-        const href = await waitChapters.nth(i).getAttribute("href");
-
-        if (!href) {
-            continue;
-        }
-
-        const chapterUrl = new URL(href, page.url()).href;
-
-        const chapterPage = await goChapter(context, chapterUrl);
-        await chapterPage.close();
+    unlockedCount += 1;
+    if (humanizer) {
+      await humanizer.delay(250, 750);
     }
+  }
+
+  return {
+    url,
+    slug,
+    status: "unlocked",
+    freeAvailable: status.freeCount,
+    unlockedCount,
+    ownedCount,
+    totalChapters,
+  };
 }

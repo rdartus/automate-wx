@@ -1,0 +1,13 @@
+# Optional override for Linux hosts with an Intel/AMD iGPU (/dev/dri/renderD128)
+# Usage: docker compose -f compose.yaml -f compose.gpu.yaml run --rm automate-wx
+services:
+  automate-wx:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "44"   # video
+      - "109"  # render (adjust per host)
+      - "104"
+    environment:
+      BROWSER_GPU_MODE: hardware
+      BROWSER_ANGLE_BACKEND: "${BROWSER_ANGLE_BACKEND:-auto}"
