@@ -54,11 +54,96 @@ export interface WxRuntimeConfig extends CoreRuntimeConfig {
   ebookChapterDelayMinMs?: number;
   /** Only populated when EBOOK_CHAPTER_DELAY_MAX was explicitly set in env */
   ebookChapterDelayMaxMs?: number;
+  ebookManifestFlushEvery: number;
   ebookIncludeImages: boolean;
   ebookLang: string;
+  runSummaryWebhookUrl?: string;
 }
 
 const DEPRECATED_LIST_KEYS = ["site", "books", "done", "ebooks"] as const;
+const ALLOWED_ROOT_KEYS = new Set(["$schema", "unlock", "novels"]);
+const ALLOWED_NOVEL_KEYS = new Set([
+  "url",
+  "adapter",
+  "slug",
+  "lang",
+  "enabled",
+  "startChapter",
+  "endChapter",
+  "maxChapters",
+  "chapterDelayMinMs",
+  "chapterDelayMaxMs",
+  "includeImages",
+  "selectors",
+]);
+const ALLOWED_SELECTOR_KEYS = new Set([
+  "content",
+  "title",
+  "chapterLinks",
+  "cover",
+  "author",
+  "description",
+  "exclude",
+  "reverseChapters",
+]);
+
+function assertNoUnknownKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string,
+): void {
+  const unknown = Object.keys(obj).filter((k) => !allowed.has(k));
+  if (unknown.length > 0) {
+    throw new Error(
+      `list.json invalide : clé(s) inconnue(s) dans ${label} (${unknown.join(", ")})`,
+    );
+  }
+}
+
+function assertOptionalNonEmptyString(
+  value: unknown,
+  fieldLabel: string,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(
+      `list.json invalide : ${fieldLabel} doit être une chaîne non vide`,
+    );
+  }
+  return value.trim();
+}
+
+function assertOptionalBoolean(
+  value: unknown,
+  fieldLabel: string,
+): boolean | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `list.json invalide : ${fieldLabel} doit être un booléen`,
+    );
+  }
+  return value;
+}
+
+function assertOptionalNonNegativeNumber(
+  value: unknown,
+  fieldLabel: string,
+): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(
+      `list.json invalide : ${fieldLabel} doit être un nombre fini >= 0`,
+    );
+  }
+  return value;
+}
 
 function assertHttpUrl(value: unknown, fieldLabel: string): string {
   if (typeof value !== "string" || value.trim() === "") {
@@ -112,6 +197,7 @@ function validateCustomSelectors(raw: unknown, fieldLabel: string): CustomSiteSe
     throw new Error(`list.json invalide : ${fieldLabel} doit être un objet`);
   }
   const obj = raw as Record<string, unknown>;
+  assertNoUnknownKeys(obj, ALLOWED_SELECTOR_KEYS, fieldLabel);
   const content = assertOptionalStringArray(obj.content, `${fieldLabel}.content`);
   const title = assertOptionalStringArray(obj.title, `${fieldLabel}.title`);
   const chapterLinks = assertOptionalStringArray(obj.chapterLinks, `${fieldLabel}.chapterLinks`);
@@ -119,8 +205,10 @@ function validateCustomSelectors(raw: unknown, fieldLabel: string): CustomSiteSe
   const author = assertOptionalStringArray(obj.author, `${fieldLabel}.author`);
   const description = assertOptionalStringArray(obj.description, `${fieldLabel}.description`);
   const exclude = assertOptionalStringArray(obj.exclude, `${fieldLabel}.exclude`);
-  const reverseChapters =
-    typeof obj.reverseChapters === "boolean" ? obj.reverseChapters : undefined;
+  const reverseChapters = assertOptionalBoolean(
+    obj.reverseChapters,
+    `${fieldLabel}.reverseChapters`,
+  );
 
   return {
     ...(content ? { content } : {}),
@@ -140,9 +228,20 @@ function validateNovelSource(raw: unknown, idx: number): NovelSourceConfig {
     throw new Error(`list.json invalide : ${label} doit être un objet`);
   }
   const obj = raw as Record<string, unknown>;
+  assertNoUnknownKeys(obj, ALLOWED_NOVEL_KEYS, label);
   const url = assertHttpUrl(obj.url, `${label}.url`);
-  const adapter =
-    typeof obj.adapter === "string" ? parseSiteAdapterChoice(obj.adapter) : undefined;
+  let adapter: SiteAdapterChoice | undefined;
+  if (obj.adapter !== undefined) {
+    if (typeof obj.adapter !== "string") {
+      throw new Error(
+        `list.json invalide : ${label}.adapter doit être une chaîne`,
+      );
+    }
+    adapter = parseSiteAdapterChoice(obj.adapter);
+  }
+  const slug = assertOptionalNonEmptyString(obj.slug, `${label}.slug`);
+  const lang = assertOptionalNonEmptyString(obj.lang, `${label}.lang`);
+  const enabled = assertOptionalBoolean(obj.enabled, `${label}.enabled`);
   const startChapter = assertOptionalPositiveInt(obj.startChapter, `${label}.startChapter`);
   const endChapter = assertOptionalPositiveInt(obj.endChapter, `${label}.endChapter`);
   if (
@@ -155,14 +254,27 @@ function validateNovelSource(raw: unknown, idx: number): NovelSourceConfig {
     );
   }
   const maxChapters = assertOptionalPositiveInt(obj.maxChapters, `${label}.maxChapters`);
-  const chapterDelayMinMs =
-    typeof obj.chapterDelayMinMs === "number" && obj.chapterDelayMinMs >= 0
-      ? obj.chapterDelayMinMs
-      : undefined;
-  const chapterDelayMaxMs =
-    typeof obj.chapterDelayMaxMs === "number" && obj.chapterDelayMaxMs >= 0
-      ? obj.chapterDelayMaxMs
-      : undefined;
+  const chapterDelayMinMs = assertOptionalNonNegativeNumber(
+    obj.chapterDelayMinMs,
+    `${label}.chapterDelayMinMs`,
+  );
+  const chapterDelayMaxMs = assertOptionalNonNegativeNumber(
+    obj.chapterDelayMaxMs,
+    `${label}.chapterDelayMaxMs`,
+  );
+  if (
+    chapterDelayMinMs !== undefined &&
+    chapterDelayMaxMs !== undefined &&
+    chapterDelayMaxMs < chapterDelayMinMs
+  ) {
+    throw new Error(
+      `list.json invalide : ${label}.chapterDelayMaxMs (${chapterDelayMaxMs}) doit être >= chapterDelayMinMs (${chapterDelayMinMs})`,
+    );
+  }
+  const includeImages = assertOptionalBoolean(
+    obj.includeImages,
+    `${label}.includeImages`,
+  );
   const selectors =
     obj.selectors !== undefined
       ? validateCustomSelectors(obj.selectors, `${label}.selectors`)
@@ -171,15 +283,15 @@ function validateNovelSource(raw: unknown, idx: number): NovelSourceConfig {
   return {
     url,
     ...(adapter ? { adapter } : {}),
-    ...(typeof obj.slug === "string" && obj.slug.trim() ? { slug: obj.slug.trim() } : {}),
-    ...(typeof obj.lang === "string" && obj.lang.trim() ? { lang: obj.lang.trim() } : {}),
-    ...(typeof obj.enabled === "boolean" ? { enabled: obj.enabled } : {}),
+    ...(slug ? { slug } : {}),
+    ...(lang ? { lang } : {}),
+    ...(enabled !== undefined ? { enabled } : {}),
     ...(startChapter !== undefined ? { startChapter } : {}),
     ...(endChapter !== undefined ? { endChapter } : {}),
     ...(maxChapters !== undefined ? { maxChapters } : {}),
     ...(chapterDelayMinMs !== undefined ? { chapterDelayMinMs } : {}),
     ...(chapterDelayMaxMs !== undefined ? { chapterDelayMaxMs } : {}),
-    ...(typeof obj.includeImages === "boolean" ? { includeImages: obj.includeImages } : {}),
+    ...(includeImages !== undefined ? { includeImages } : {}),
     ...(selectors ? { selectors } : {}),
   };
 }
@@ -208,6 +320,10 @@ function validateWxConfig(raw: unknown): Config {
     throw new Error(
       `list.json invalide : clé(s) obsolète(s) détectée(s) (${deprecatedFound.join(", ")}). Utilisez uniquement "unlock" (URLs WX) et "novels" (eBooks multi-sites).`,
     );
+  }
+  assertNoUnknownKeys(parsed, ALLOWED_ROOT_KEYS, "la racine");
+  if (parsed.$schema !== undefined && typeof parsed.$schema !== "string") {
+    throw new Error('list.json invalide : "$schema" doit être une chaîne');
   }
 
   const rawUnlock = parsed.unlock ?? [];
@@ -247,11 +363,14 @@ export function resolveWxSiteUrl(
     return `${new URL(config.unlock[0]).origin}/`;
   }
 
+  const defaultAdapter = parseSiteAdapterChoice(env.EBOOK_ADAPTER);
   for (const novel of config.novels) {
     if (novel.enabled === false) {
       continue;
     }
-    const adapter = resolveSiteAdapter(novel.url, { adapter: novel.adapter });
+    const adapter = resolveSiteAdapter(novel.url, {
+      adapter: novel.adapter ?? defaultAdapter,
+    });
     if (adapter.id === "wx") {
       return `${new URL(novel.url).origin}/`;
     }
@@ -312,6 +431,10 @@ export function loadWxRuntimeConfig(
   const ebookChapterDelayMaxMs = delayMaxRaw
     ? parseDurationMs(delayMaxRaw, ebookChapterDelayMinMs ?? 0)
     : undefined;
+  const webhookRaw = env.RUN_SUMMARY_WEBHOOK_URL?.trim();
+  const runSummaryWebhookUrl = webhookRaw
+    ? assertHttpUrl(webhookRaw, "RUN_SUMMARY_WEBHOOK_URL")
+    : undefined;
 
   return {
     ...core,
@@ -339,7 +462,13 @@ export function loadWxRuntimeConfig(
       : {}),
     ...(ebookChapterDelayMinMs !== undefined ? { ebookChapterDelayMinMs } : {}),
     ...(ebookChapterDelayMaxMs !== undefined ? { ebookChapterDelayMaxMs } : {}),
+    ebookManifestFlushEvery: parsePositiveIntEnv(
+      env.EBOOK_MANIFEST_FLUSH_EVERY,
+      10,
+      "EBOOK_MANIFEST_FLUSH_EVERY",
+    ),
     ebookIncludeImages: parseBooleanEnv(env.EBOOK_INCLUDE_IMAGES, false),
     ebookLang: env.EBOOK_LANG?.trim() || "en",
+    ...(runSummaryWebhookUrl ? { runSummaryWebhookUrl } : {}),
   };
 }

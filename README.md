@@ -14,13 +14,17 @@ Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markd
 
 ## Configuration
 
-1. Copier `list.example.json` vers `list.json` (ou définir `WX_CONFIG_FILE`).
+1. Copier `list.example.json` vers `list.json` (ou définir `WX_CONFIG_FILE`). Un schéma JSON (`list.schema.json`) est inclus pour la validation et l'autocomplétion dans votre éditeur ; les clés inconnues ou types invalides sont rejetés au démarrage.
    - `unlock` : liste des URLs WX à débloquer chaque jour (check-in / checkout / ouverture des chapitres gratuits).
    - `novels` : tableau d'objets de romans multi-sites à scraper et compiler en EPUB3 (`url` obligatoire, plus options `adapter`, `slug`, `enabled`, `lang`, `startChapter`, `endChapter`, `maxChapters`, `selectors`, etc.).
    - L'URL racine WX est déduite automatiquement de `unlock` / `novels` (ou configurable via `WX_SITE_URL` / `SITE_URL`).
 2. Copier `.env.example` vers `.env`.
    - `DRY_RUN` vaut **`false` par défaut** dans `automate-wx` pour préserver le CronJob quotidien WX.
    - `EBOOK_ENABLED` vaut **`true` par défaut** : toute entrée active dans `novels` est traitée automatiquement (désactivable globalement via `EBOOK_ENABLED=false`).
+   - `EBOOK_MANIFEST_FLUSH_EVERY` (défaut `10`) regroupe les réécritures atomiques de `manifest.json` pendant le scraping des très longs romans (flush garanti en fin de run et avant recyclage navigateur).
+   - `RUN_SUMMARY_WEBHOOK_URL` (optionnel) envoie un résumé JSON de fin de run (compatible Discord/ntfy/générique).
+3. En CLI (`ebook-cli`), la précédence stricte est : **flags CLI > entrée `list.json` > variables `.env` > défauts de l'adaptateur**.
+4. Dans Docker, `pandoc` peut être désactivé avec `--build-arg INSTALL_PANDOC=false` pour alléger l'image (le moteur EPUB3 natif Node.js prend automatiquement le relais).
 
 ## Commandes
 

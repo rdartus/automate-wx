@@ -22,7 +22,7 @@ import {
 export * from "./ebook/index.js";
 
 /**
- * Backward-compatible helper: generates `metadata.yaml` for Pandoc from the active novel page.
+ * @deprecated Legacy wrapper — use `renderPandocMetadataYaml` + `extractBookMetadataFromPage` from `./ebook/` and `./wx/bookPage.js`.
  */
 export async function generateMetadata(
   page: Page,
@@ -37,7 +37,7 @@ export async function generateMetadata(
 }
 
 /**
- * Backward-compatible helper: downloads the novel cover into `<outputDir>/covers/<slug>.<ext>`.
+ * @deprecated Legacy wrapper — use `downloadBookCover` from `./wx/bookPage.js`.
  */
 export async function generateCover(
   page: Page,
@@ -57,7 +57,7 @@ export async function generateCover(
 }
 
 /**
- * Backward-compatible helper: extracts a single chapter URL into clean Markdown.
+ * @deprecated Legacy wrapper — use `WxSiteAdapter.extractChapterContent` from `./sites/wx.js`.
  */
 export async function getTextChapter(
   context: BrowserContext,
@@ -81,7 +81,7 @@ export async function getTextChapter(
 }
 
 /**
- * Backward-compatible helper: scrapes readable chapters of the currently open book page.
+ * @deprecated Legacy wrapper — use `scrapeBookToMarkdown` from `./ebook/index.js` or `ebook-cli.ts`.
  */
 export async function generateText(
   page: Page,
@@ -99,7 +99,7 @@ export async function generateText(
 }
 
 /**
- * Backward-compatible helper: compiles a book directory (modern or legacy) to EPUB3.
+ * @deprecated Legacy wrapper — use `compileBookToEpub` from `./ebook/index.js` or `ebook-cli.ts build`.
  */
 export async function generateEpub(
   outputDir: string,

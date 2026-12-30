@@ -234,6 +234,16 @@ export function validateEpubBuffer(buffer: Buffer): EpubValidationSummary {
   const hasContainerXml = entries.some((e) => e.name === "META-INF/container.xml");
   if (!hasContainerXml) {
     errors.push("Missing 'META-INF/container.xml'");
+  } else {
+    const containerEntry = entries.find((e) => e.name === "META-INF/container.xml")!;
+    const containerText = readZipEntryBuffer(buffer, containerEntry).toString("utf8");
+    const fullPathMatch = /full-path\s*=\s*"([^"]+)"/.exec(containerText);
+    if (fullPathMatch?.[1]) {
+      const targetOpf = fullPathMatch[1];
+      if (!entries.some((e) => e.name === targetOpf)) {
+        errors.push(`container.xml rootfile "${targetOpf}" not found in archive`);
+      }
+    }
   }
 
   const hasOpf = entries.some((e) => e.name.toLowerCase().endsWith(".opf"));
@@ -246,6 +256,25 @@ export function validateEpubBuffer(buffer: Buffer): EpubValidationSummary {
   ).length;
   if (xhtmlCount === 0) {
     errors.push("Archive contains no XHTML/HTML content documents");
+  }
+
+  // Ensure XML/XHTML entries contain no illegal XML 1.0 control characters
+  const illegalXmlRe = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;
+  for (const entry of entries) {
+    if (
+      entry.name === "META-INF/container.xml" ||
+      /\.(opf|ncx|x?html|xml)$/i.test(entry.name)
+    ) {
+      try {
+        const text = readZipEntryBuffer(buffer, entry).toString("utf8");
+        if (illegalXmlRe.test(text)) {
+          errors.push(`Entry "${entry.name}" contains illegal XML 1.0 control character(s)`);
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        errors.push(`Failed to read entry "${entry.name}": ${msg}`);
+      }
+    }
   }
 
   return {

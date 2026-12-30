@@ -21,6 +21,8 @@ describe("automate-wx config validation & runtime", () => {
     assert.equal(defaults.ebookAdapter, "auto");
     assert.equal(defaults.ebookDir, "./ebooks");
     assert.equal(defaults.recycleEveryBooks, 10);
+    assert.equal(defaults.ebookManifestFlushEvery, 10);
+    assert.equal(defaults.runSummaryWebhookUrl, undefined);
 
     const custom = loadWxRuntimeConfig({
       DRY_RUN: "true",
@@ -31,7 +33,9 @@ describe("automate-wx config validation & runtime", () => {
       EBOOK_MAX_CHAPTERS_PER_RUN: "25",
       EBOOK_CHAPTER_DELAY_MIN: "500ms",
       EBOOK_CHAPTER_DELAY_MAX: "2s",
+      EBOOK_MANIFEST_FLUSH_EVERY: "5",
       EBOOK_LANG: "fr",
+      RUN_SUMMARY_WEBHOOK_URL: "https://hooks.example.com/notify",
     });
     assert.equal(custom.wxDryRun, true);
     assert.equal(custom.ebookEnabled, false);
@@ -41,7 +45,12 @@ describe("automate-wx config validation & runtime", () => {
     assert.equal(custom.ebookMaxChaptersPerRun, 25);
     assert.equal(custom.ebookChapterDelayMinMs, 500);
     assert.equal(custom.ebookChapterDelayMaxMs, 2000);
+    assert.equal(custom.ebookManifestFlushEvery, 5);
     assert.equal(custom.ebookLang, "fr");
+    assert.equal(custom.runSummaryWebhookUrl, "https://hooks.example.com/notify");
+    assert.throws(() =>
+      loadWxRuntimeConfig({ RUN_SUMMARY_WEBHOOK_URL: "ftp://invalid.example" }),
+    );
   });
 
   it("supports minimal unlock/novels object schema and rejects raw string entries", async () => {
@@ -51,6 +60,7 @@ describe("automate-wx config validation & runtime", () => {
       await writeFile(
         cfgPath,
         JSON.stringify({
+          $schema: "./list.schema.json",
           unlock: ["https://wx.example.com/novel/daily-book"],
           novels: [
             {
@@ -196,6 +206,62 @@ describe("automate-wx config validation & runtime", () => {
         "utf8",
       );
       await assert.rejects(() => loadConfig([badPath]), /n'est pas une URL valide/);
+
+      // Rejects unknown root keys, unknown novel keys, bad booleans, and inverted delays
+      const unknownRoot = path.join(tmpDir, "unknown-root.json");
+      await writeFile(unknownRoot, JSON.stringify({ typoKey: [] }), "utf8");
+      await assert.rejects(() => loadConfig([unknownRoot]), /inconnue/);
+
+      const unknownNovelKey = path.join(tmpDir, "unknown-novel.json");
+      await writeFile(
+        unknownNovelKey,
+        JSON.stringify({
+          novels: [{ url: "https://example.com/n/1", endChaper: 5 }],
+        }),
+        "utf8",
+      );
+      await assert.rejects(() => loadConfig([unknownNovelKey]), /inconnue/);
+
+      const badBool = path.join(tmpDir, "bad-bool.json");
+      await writeFile(
+        badBool,
+        JSON.stringify({
+          novels: [{ url: "https://example.com/n/1", enabled: "yes" }],
+        }),
+        "utf8",
+      );
+      await assert.rejects(() => loadConfig([badBool]), /booléen/);
+
+      const badDelays = path.join(tmpDir, "bad-delays.json");
+      await writeFile(
+        badDelays,
+        JSON.stringify({
+          novels: [
+            {
+              url: "https://example.com/n/1",
+              chapterDelayMinMs: 5000,
+              chapterDelayMaxMs: 1000,
+            },
+          ],
+        }),
+        "utf8",
+      );
+      await assert.rejects(() => loadConfig([badDelays]), /chapterDelayMaxMs/);
+
+      const badSelectorKey = path.join(tmpDir, "bad-selector.json");
+      await writeFile(
+        badSelectorKey,
+        JSON.stringify({
+          novels: [
+            {
+              url: "https://example.com/n/1",
+              selectors: { contentt: ["div"] },
+            },
+          ],
+        }),
+        "utf8",
+      );
+      await assert.rejects(() => loadConfig([badSelectorKey]), /inconnue/);
 
       assert.equal(
         resolveSiteUrl("https://wx.example.com", "manage/subscriptions/daily-rewards"),

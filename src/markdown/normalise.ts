@@ -1,10 +1,19 @@
+const ILLEGAL_XML_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+/**
+ * Removes control characters disallowed by XML 1.0 / EPUB3 XHTML.
+ */
+export function stripIllegalXmlChars(text: string): string {
+  return text.replace(ILLEGAL_XML_CHARS_RE, "");
+}
+
 /**
  * Normalizes rendered Markdown while preserving leading indentation
  * (nested lists, 4-space footnote continuations), fenced code blocks,
  * and Pandoc hard line breaks (`\\\n`).
  */
 export function normalizeMarkdown(markdown: string): string {
-  const rawLines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const rawLines = stripIllegalXmlChars(markdown).replace(/\r\n?/g, "\n").split("\n");
   const lines: string[] = [];
   let inFence = false;
   let previousBlank = false;

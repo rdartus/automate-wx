@@ -1,10 +1,12 @@
 import type { BrowserContext, Page } from "patchright";
 import {
   waitForDomStable,
+  type DiagnosticsCollector,
+  type HumanInterventionLoginConfig,
   type Humanizer,
   type StructuredLogger,
 } from "@rdartus/patchright-kit";
-import { ensureWxLoggedIn } from "./auth.js";
+import { ensureWxLoggedIn, guardAgainstHumanChallenge } from "./auth.js";
 import { goChapter } from "./chapter.js";
 import {
   extractBookSlug,
@@ -36,6 +38,11 @@ export interface GoBookOptions {
   logger?: StructuredLogger;
   humanizer?: Humanizer;
   dryRun?: boolean;
+  diagnostics?: DiagnosticsCollector;
+  humanIntervention?: HumanInterventionLoginConfig;
+  saveCookiesFile?: string;
+  cookieOwnerUid?: number;
+  cookieOwnerGid?: number;
 }
 
 export async function goBook(
@@ -50,7 +57,16 @@ export async function goBook(
   logger?.info("BOOK_NAV", `Inspecting book ${slug}`, { url });
 
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await ensureWxLoggedIn(page, { logger });
+  await guardAgainstHumanChallenge(page, context, {
+    logger,
+    diagnostics: options.diagnostics,
+    humanIntervention: options.humanIntervention,
+    saveCookiesFile: options.saveCookiesFile,
+    cookieOwnerUid: options.cookieOwnerUid,
+    cookieOwnerGid: options.cookieOwnerGid,
+    storeId: "wx",
+  });
+  await ensureWxLoggedIn(page, { logger, throwOnFailure: true });
   await waitForDomStable(page, { logger });
 
   const status = await readBookStatus(page, logger);
@@ -174,6 +190,11 @@ export async function goBook(
       logger,
       humanizer,
       closeAfterOpen: true,
+      diagnostics: options.diagnostics,
+      humanIntervention: options.humanIntervention,
+      saveCookiesFile: options.saveCookiesFile,
+      cookieOwnerUid: options.cookieOwnerUid,
+      cookieOwnerGid: options.cookieOwnerGid,
     });
     unlockedCount += 1;
     if (humanizer) {

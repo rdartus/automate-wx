@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rdartus/automate-wx/list.schema.json",
+  "title": "automate-wx list.json configuration",
+  "description": "Configuration for daily WX unlocking and multi-site webnovel scraping / EPUB3 compilation.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for editor validation."
+    },
+    "unlock": {
+      "type": "array",
+      "description": "WX book URLs for daily free-chapter unlocking.",
+      "default": [],
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https?://"
+      }
+    },
+    "novels": {
+      "type": "array",
+      "description": "Multi-site webnovels to scrape and compile into EPUB3.",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://"
+          },
+          "adapter": {
+            "type": "string",
+            "enum": ["auto", "wx", "themesia", "generic"]
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lang": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "startChapter": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endChapter": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxChapters": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "chapterDelayMinMs": {
+            "type": "number",
+            "minimum": 0
+          },
+          "chapterDelayMaxMs": {
+            "type": "number",
+            "minimum": 0
+          },
+          "includeImages": {
+            "type": "boolean"
+          },
+          "selectors": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "title": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "chapterLinks": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "cover": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "author": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "description": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "exclude": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "reverseChapters": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+

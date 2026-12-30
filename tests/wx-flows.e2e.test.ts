@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http, { type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -76,7 +76,6 @@ function startFixtureServer(state: {
     }
 
     if (pathname === "/images/covers/scrape-novel.png" || pathname === "/images/covers/demo-novel.png") {
-      // Minimal valid 1x1 PNG
       const png = Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "base64",
@@ -158,8 +157,8 @@ function startFixtureServer(state: {
                   <h3>Volume 1</h3>
                 </button>
                 <div role="region" style="display:block">
-                  <a href="/novel/demo-novel/chapter-1"><span>Chapter 1: Awakening</span><span>Owned</span></a>
-                  <a href="/novel/demo-novel/chapter-2"><span>Chapter 2: The Blade</span><div title="wait">Wait</div></a>
+                  <a href="/novel/demo-novel/chapter-1"><span>Chapter 1: Free at Last</span><span>Owned</span></a>
+                  <a href="/novel/demo-novel/chapter-2"><span>Chapter 2: The Long Wait</span><div title="wait">Wait</div></a>
                 </div>
                 <!-- Volume 2 COLLAPSED by default (MUST be opened!) -->
                 <button type="button" aria-expanded="false" onclick="const r=this.nextElementSibling; const exp=this.getAttribute('aria-expanded')==='true'; this.setAttribute('aria-expanded',String(!exp)); r.style.display=exp?'none':'block';">
@@ -191,15 +190,23 @@ function startFixtureServer(state: {
               <div id="chapters-panel" role="tabpanel" style="display:none">
                 <button type="button" aria-expanded="true" onclick="return false;"><h3>Book 1</h3></button>
                 <div role="region" style="display:block">
-                  <a href="/novel/scrape-novel/chapter-1"><span>Chapter 1: First Step</span><span>Owned</span></a>
-                  <a href="/novel/scrape-novel/chapter-2"><span>Chapter 2: System Screen</span><span>Owned</span></a>
+                  <a href="/novel/scrape-novel/chapter-1"><span>Chapter 1: Free at Last</span><span>Owned</span></a>
+                  <a href="/novel/scrape-novel/chapter-2"><span>Chapter 2: The Long Wait</span><span>Owned</span></a>
                   <a href="/novel/scrape-novel/chapter-3"><span>Chapter 3: Paywall</span><span>Owned</span></a>
+                  <a href="/novel/scrape-novel/chapter-4"><span>Chapter 4: Missing</span><span>Owned</span></a>
                 </div>
               </div>
             </div>
           </main>`,
         ),
       );
+      return;
+    }
+
+    if (pathname === "/novel/scrape-novel/chapter-4") {
+      state.chapterRequests[pathname] = (state.chapterRequests[pathname] ?? 0) + 1;
+      res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(wrap("Not Found", "<main><h1>404</h1></main>"));
       return;
     }
 
@@ -262,16 +269,30 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
   let baseUrl: string;
   let tmpDir: string;
   let browserManager: StealthBrowserManager;
+  let logger: StructuredLogger;
 
   before(async () => {
     ({ server, baseUrl } = await startFixtureServer(state));
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "wx-e2e-"));
+    logger = new StructuredLogger({
+      runId: createRunId(),
+      artifactsDir: path.join(tmpDir, "artifacts"),
+      logLevel: "info",
+      writeToFile: false,
+      stdout: () => undefined,
+    });
     browserManager = new StealthBrowserManager({
       profileDir: path.join(tmpDir, "profile"),
       channel: "chrome",
       headless: true,
       gpuMode: "software",
       useDevShm: false,
+    });
+    const { context, page } = await browserManager.launch();
+    await login(page, context, `${baseUrl}/`, {
+      logger,
+      username: new SecretValue(TEST_USER),
+      password: new SecretValue(TEST_PASS),
     });
   });
 
@@ -283,40 +304,31 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     }
   });
 
-  it("logs in, checks in, claims 3 rewards without timeout, opens books smartly, scrapes with resume & paywall guard, and builds EPUB3", async () => {
-    const logger = new StructuredLogger({
-      runId: createRunId(),
-      artifactsDir: path.join(tmpDir, "artifacts"),
-      logLevel: "info",
-      writeToFile: false,
-      stdout: () => undefined,
-    });
+  it("checks in once and claims 3 dynamic rewards quickly without live-locator timeouts", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
 
-    const { context, page } = await browserManager.launch();
-
-    // 1. Login
-    await login(page, context, `${baseUrl}/`, {
-      logger,
-      username: new SecretValue(TEST_USER),
-      password: new SecretValue(TEST_PASS),
-    });
-
-    // 2. Check-in (first clicks, second skips)
-    const ci1 = await checkin(page, `${baseUrl}/`, { logger });
+    const ci1 = await checkin(page, `${baseUrl}/`, { logger, context });
     assert.equal(ci1.checkedIn, true);
-    const ci2 = await checkin(page, `${baseUrl}/`, { logger });
+    const ci2 = await checkin(page, `${baseUrl}/`, { logger, context });
     assert.equal(ci2.alreadyDone, true);
 
-    // 3. Checkout 3 dynamic reward buttons that disable themselves
-    const co = await checkout(page, baseUrl, { logger });
+    const start = Date.now();
+    const co = await checkout(page, baseUrl, { logger, context });
+    const elapsedMs = Date.now() - start;
     assert.equal(co.claimedCount, 3);
     assert.equal(state.rewardsRemaining, 0);
+    // Previously ~10-14s due to live-locator waitFor('hidden') timeout bug
+    assert.ok(elapsedMs < 6_000, `checkout took too long: ${elapsedMs}ms`);
+  });
 
-    // 4. Free book skipped
+  it("skips free books and unfolds collapsed volumes without closing open ones", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
     const freeRes = await goBook(context, page, `${baseUrl}/novel/free-novel`, { logger });
     assert.equal(freeRes.status, "free");
 
-    // 5. Demo book: Volume 1 already expanded (NOT closed), Volume 2 collapsed (opened)
     const bookRes = await goBook(context, page, `${baseUrl}/novel/demo-novel`, { logger });
     assert.equal(bookRes.status, "unlocked");
     assert.equal(bookRes.ownedCount, 1);
@@ -324,8 +336,12 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.equal(bookRes.unlockedCount, 2);
     assert.ok(state.openedChapters.includes("/novel/demo-novel/chapter-2"));
     assert.ok(state.openedChapters.includes("/novel/demo-novel/chapter-3"));
+  });
 
-    // 6. Direct htmlToMarkdown(locator) verifies zero ReferenceError & hidden element filtering
+  it("preserves badge words in titles, skips HTTP 404 without retrying, scrapes incrementally, and builds EPUB3", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
     await page.goto(`${baseUrl}/novel/scrape-novel/chapter-1`, { waitUntil: "domcontentloaded" });
     const mdDirect = await htmlToMarkdown(page.locator("div.prose"), {
       chapterId: "ch0001",
@@ -340,9 +356,9 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.ok(mdDirect.includes("\\$50"));
     assert.ok(mdDirect.includes("[^ch0001-1]"));
 
-    // 7. Full incremental scrape + paywall guard + resume
     const ebooksDir = path.join(tmpDir, "ebooks");
     state.chapterRequests = {};
+    let recycledCount = 0;
 
     const scrape1 = await scrapeBookToMarkdown(page, context, {
       bookUrl: `${baseUrl}/novel/scrape-novel`,
@@ -350,12 +366,30 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
       ebooksDir,
       chapterDelayMinMs: 0,
       chapterDelayMaxMs: 0,
+      manifestFlushEvery: 2,
+      recycleEveryChapters: 2,
+      onRecycleBrowser: async () => {
+        recycledCount += 1;
+        return { context, page };
+      },
       logger,
     });
     assert.equal(scrape1.scrapedCount, 2);
     assert.equal(scrape1.lockedCount, 1);
-    assert.equal(scrape1.errorCount, 0);
+    assert.equal(scrape1.errorCount, 1);
+    assert.equal(recycledCount, 1);
     assert.ok(scrape1.coverFile);
+    // HTTP 404 must NOT be retried 3 times
+    assert.equal(state.chapterRequests["/novel/scrape-novel/chapter-4"], 1);
+
+    // Titles containing "Free" and "Wait" must stay intact in manifest
+    const manifest = JSON.parse(await readFile(scrape1.manifestPath, "utf8")) as {
+      chapters: Array<{ index: number; title: string; status: string }>;
+    };
+    const ch1 = manifest.chapters.find((c) => c.index === 1);
+    const ch2 = manifest.chapters.find((c) => c.index === 2);
+    assert.ok(ch1 && ch1.status === "ok");
+    assert.ok(ch2 && ch2.status === "ok");
 
     // 2nd scrape skips already-downloaded chapters
     const scrape2 = await scrapeBookToMarkdown(page, context, {
@@ -371,7 +405,6 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.equal(state.chapterRequests["/novel/scrape-novel/chapter-1"], 1);
     assert.equal(state.chapterRequests["/novel/scrape-novel/chapter-2"], 1);
 
-    // 8. Compile EPUB3 via native engine & verify contents
     const built = await compileBookBySlug(ebooksDir, "scrape-novel", {
       engine: "native",
       logger,
@@ -380,13 +413,46 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.equal(built.chapterCount, 2);
 
     const epubBuf = await readFile(built.epubPath);
-    const validation = validateEpubBuffer(epubBuf);
-    assert.equal(validation.valid, true);
+    assert.equal(validateEpubBuffer(epubBuf).valid, true);
     const entries = inspectZipEntries(epubBuf);
     const ch1Entry = entries.find((e) => e.name === "OEBPS/chapters/ch0001.xhtml");
     assert.ok(ch1Entry);
     const ch1Xhtml = readZipEntryBuffer(epubBuf, ch1Entry!).toString("utf8");
     assert.ok(ch1Xhtml.includes("<strong>bold</strong>"));
     assert.ok(ch1Xhtml.includes("fn-ch0001-1"));
+  });
+
+  it("preserves chapter titles containing words like 'Free' and 'Wait' in extractChapterList", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+    const { openChaptersTabAndUnfold, extractChapterList } = await import("../src/wx/bookPage.js");
+
+    await page.goto(`${baseUrl}/novel/demo-novel`, { waitUntil: "domcontentloaded" });
+    await openChaptersTabAndUnfold(page, { logger });
+    const chapters = await extractChapterList(page, { isFreeForAll: false });
+    assert.equal(chapters[0].title, "Chapter 1: Free at Last");
+    assert.equal(chapters[1].title, "Chapter 2: The Long Wait");
+  });
+
+  it("compileBookBySlug works cleanly for an offline fixture directory", async () => {
+    const offlineDir = path.join(tmpDir, "offline-ebooks");
+    const chDir = path.join(offlineDir, "books", "tiny", "chapters");
+    await mkdir(chDir, { recursive: true });
+    await writeFile(path.join(chDir, "0001.md"), "# Ch 1\n\nTiny offline book.\n", "utf8");
+    await writeFile(
+      path.join(offlineDir, "books", "tiny", "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        slug: "tiny",
+        sourceUrl: "https://example.com/tiny",
+        metadata: { slug: "tiny", title: "Tiny", author: "Me", lang: "en" },
+        updatedAt: new Date().toISOString(),
+        chapters: [{ index: 1, slug: "c1", url: "https://example.com/1", title: "Ch 1", filename: "0001.md", status: "ok" }],
+      }),
+      "utf8",
+    );
+    const res = await compileBookBySlug(offlineDir, "tiny", { engine: "native", logger });
+    assert.equal(res.chapterCount, 1);
+    assert.equal(res.validation?.valid, true);
   });
 });

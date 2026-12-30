@@ -19,6 +19,7 @@ import {
   parseEpubEngineType,
   resolveWxSiteUrl,
   type NovelSourceConfig,
+  type WxRuntimeConfig,
 } from "./config.js";
 import {
   compileBookBySlug,
@@ -95,6 +96,61 @@ async function discoverBookDirs(ebooksDir: string): Promise<string[]> {
   }
 }
 
+export interface CliScrapeOverrides {
+  adapter?: SiteAdapterChoice;
+  startChapter?: number;
+  endChapter?: number;
+  maxChapters?: number;
+  delayMinMs?: number;
+  delayMaxMs?: number;
+  includeImages?: boolean;
+}
+
+/**
+ * Resolves effective scrape options with strict precedence:
+ * CLI flags > `list.json` novel entry > `.env` runtime defaults > adapter defaults.
+ */
+export function resolveTargetScrapeOptions(
+  target: NovelSourceConfig,
+  cli: CliScrapeOverrides,
+  runtime: Pick<
+    WxRuntimeConfig,
+    | "ebookAdapter"
+    | "ebookMaxChaptersPerRun"
+    | "ebookChapterDelayMinMs"
+    | "ebookChapterDelayMaxMs"
+    | "ebookIncludeImages"
+  >,
+): {
+  adapter: SiteAdapterChoice;
+  startChapter?: number;
+  endChapter?: number;
+  maxChapters?: number;
+  chapterDelayMinMs?: number;
+  chapterDelayMaxMs?: number;
+  includeImages: boolean;
+} {
+  const startChapter = cli.startChapter ?? target.startChapter;
+  const endChapter = cli.endChapter ?? target.endChapter;
+  const maxChapters =
+    cli.maxChapters ?? target.maxChapters ?? runtime.ebookMaxChaptersPerRun;
+  const chapterDelayMinMs =
+    cli.delayMinMs ?? target.chapterDelayMinMs ?? runtime.ebookChapterDelayMinMs;
+  const chapterDelayMaxMs =
+    cli.delayMaxMs ?? target.chapterDelayMaxMs ?? runtime.ebookChapterDelayMaxMs;
+
+  return {
+    adapter: cli.adapter ?? target.adapter ?? runtime.ebookAdapter,
+    ...(startChapter !== undefined ? { startChapter } : {}),
+    ...(endChapter !== undefined ? { endChapter } : {}),
+    ...(maxChapters !== undefined ? { maxChapters } : {}),
+    ...(chapterDelayMinMs !== undefined ? { chapterDelayMinMs } : {}),
+    ...(chapterDelayMaxMs !== undefined ? { chapterDelayMaxMs } : {}),
+    includeImages:
+      cli.includeImages ?? target.includeImages ?? runtime.ebookIncludeImages,
+  };
+}
+
 export async function runEbookCli(
   argv: string[] = process.argv.slice(2),
 ): Promise<void> {
@@ -124,6 +180,9 @@ export async function runEbookCli(
   );
   const delayMinFlag = readCliFlag(argv, "--delay-min");
   const delayMaxFlag = readCliFlag(argv, "--delay-max");
+  const includeImagesFlag = hasCliFlag(argv, "--include-images")
+    ? true
+    : undefined;
 
   if (
     startChapterFlag !== undefined &&
@@ -136,25 +195,38 @@ export async function runEbookCli(
   }
 
   const ebooksDir = outputFlag || runtime.ebookDir;
-  const adapterChoice: SiteAdapterChoice = adapterFlag
+  const adapterCliOverride: SiteAdapterChoice | undefined = adapterFlag
     ? parseSiteAdapterChoice(adapterFlag)
-    : runtime.ebookAdapter;
+    : undefined;
+  const adapterChoice: SiteAdapterChoice =
+    adapterCliOverride ?? runtime.ebookAdapter;
   const engine: EpubEngineType = engineFlag
     ? parseEpubEngineType(engineFlag)
     : runtime.ebookEngine;
   const force = hasCliFlag(argv, "--force") || runtime.ebookForceRebuild;
-  const includeImages =
-    hasCliFlag(argv, "--include-images") || runtime.ebookIncludeImages;
   const dryRun = hasCliFlag(argv, "--dry-run") || runtime.wxDryRun;
-  const maxChapters = maxChaptersFlag ?? runtime.ebookMaxChaptersPerRun;
-  const delayMinMs =
-    delayMinFlag !== undefined
-      ? parseDurationMs(delayMinFlag, 0)
-      : runtime.ebookChapterDelayMinMs;
-  const delayMaxMs =
+  const delayMinCliOverride =
+    delayMinFlag !== undefined ? parseDurationMs(delayMinFlag, 0) : undefined;
+  const delayMaxCliOverride =
     delayMaxFlag !== undefined
-      ? parseDurationMs(delayMaxFlag, delayMinMs ?? 0)
-      : runtime.ebookChapterDelayMaxMs;
+      ? parseDurationMs(delayMaxFlag, delayMinCliOverride ?? 0)
+      : undefined;
+
+  const cliOverrides: CliScrapeOverrides = {
+    ...(adapterCliOverride !== undefined ? { adapter: adapterCliOverride } : {}),
+    ...(startChapterFlag !== undefined ? { startChapter: startChapterFlag } : {}),
+    ...(endChapterFlag !== undefined ? { endChapter: endChapterFlag } : {}),
+    ...(maxChaptersFlag !== undefined ? { maxChapters: maxChaptersFlag } : {}),
+    ...(delayMinCliOverride !== undefined
+      ? { delayMinMs: delayMinCliOverride }
+      : {}),
+    ...(delayMaxCliOverride !== undefined
+      ? { delayMaxMs: delayMaxCliOverride }
+      : {}),
+    ...(includeImagesFlag !== undefined
+      ? { includeImages: includeImagesFlag }
+      : {}),
+  };
 
   // Offline build path: NEVER launches Chromium!
   if (command === "build") {
@@ -232,14 +304,20 @@ export async function runEbookCli(
   if (bookFlag) {
     targets.push({
       url: bookFlag,
-      adapter: adapterChoice,
+      ...(adapterCliOverride ? { adapter: adapterCliOverride } : {}),
       ...(slugFlag ? { slug: slugFlag } : {}),
       ...(startChapterFlag !== undefined ? { startChapter: startChapterFlag } : {}),
       ...(endChapterFlag !== undefined ? { endChapter: endChapterFlag } : {}),
-      ...(maxChapters !== undefined ? { maxChapters } : {}),
-      ...(delayMinMs !== undefined ? { chapterDelayMinMs: delayMinMs } : {}),
-      ...(delayMaxMs !== undefined ? { chapterDelayMaxMs: delayMaxMs } : {}),
-      includeImages,
+      ...(maxChaptersFlag !== undefined ? { maxChapters: maxChaptersFlag } : {}),
+      ...(delayMinCliOverride !== undefined
+        ? { chapterDelayMinMs: delayMinCliOverride }
+        : {}),
+      ...(delayMaxCliOverride !== undefined
+        ? { chapterDelayMaxMs: delayMaxCliOverride }
+        : {}),
+      ...(includeImagesFlag !== undefined
+        ? { includeImages: includeImagesFlag }
+        : {}),
     });
   } else if (config) {
     for (const novel of config.novels) {
@@ -314,6 +392,11 @@ export async function runEbookCli(
       const errors: Array<{ url: string; message: string }> = [];
 
       for (const target of targets) {
+        const effective = resolveTargetScrapeOptions(
+          target,
+          cliOverrides,
+          runtime,
+        );
         try {
           const scraped = await scrapeBookToMarkdown(
             session.page,
@@ -321,18 +404,19 @@ export async function runEbookCli(
             {
               bookUrl: target.url,
               ebooksDir,
-              adapter: target.adapter ?? adapterChoice,
+              adapter: effective.adapter,
               wxSiteUrl: wxSiteUrl,
               slugOverride: target.slug,
               customSelectors: target.selectors,
               lang: target.lang ?? runtime.ebookLang,
-              startChapter: target.startChapter ?? startChapterFlag,
-              endChapter: target.endChapter ?? endChapterFlag,
-              maxChapters: target.maxChapters ?? maxChapters,
+              startChapter: effective.startChapter,
+              endChapter: effective.endChapter,
+              maxChapters: effective.maxChapters,
               recycleEveryChapters: runtime.ebookRecycleEveryChapters,
-              chapterDelayMinMs: target.chapterDelayMinMs ?? delayMinMs,
-              chapterDelayMaxMs: target.chapterDelayMaxMs ?? delayMaxMs,
-              includeImages: target.includeImages ?? includeImages,
+              manifestFlushEvery: runtime.ebookManifestFlushEvery,
+              chapterDelayMinMs: effective.chapterDelayMinMs,
+              chapterDelayMaxMs: effective.chapterDelayMaxMs,
+              includeImages: effective.includeImages,
               dryRun,
               logger: session.logger,
               humanizer: session.humanizer,

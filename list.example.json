@@ -1,4 +1,5 @@
 {
+  "$schema": "./list.schema.json",
   "unlock": [
     "https://wx.example.com/novel/example-book"
   ],

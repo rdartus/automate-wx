@@ -1,10 +1,13 @@
 import type { BrowserContext, Page } from "patchright";
 import {
+  HumanInterventionRequiredError,
   SecretValue,
+  detectHumanIntervention,
   ensureConditionOrReload,
   isAnyVisible,
   performSimpleLogin,
   saveCookiesToFile,
+  waitForHumanIntervention,
   type AuthSelectors,
   type DiagnosticsCollector,
   type HumanInterventionLoginConfig,
@@ -12,6 +15,64 @@ import {
   type LoginResult,
   type StructuredLogger,
 } from "@rdartus/patchright-kit";
+
+export interface GuardHumanChallengeOptions {
+  logger?: StructuredLogger;
+  diagnostics?: DiagnosticsCollector;
+  humanIntervention?: HumanInterventionLoginConfig;
+  saveCookiesFile?: string;
+  cookieOwnerUid?: number;
+  cookieOwnerGid?: number;
+  storeId: string;
+}
+
+/**
+ * Detects anti-bot / Cloudflare interstitials and either fails fast or pauses
+ * for human resolution via noVNC when REMOTE_UI_ENABLED=1.
+ * Shared across WX automation flows and multi-site scraping.
+ */
+export async function guardAgainstHumanChallenge(
+  page: Page,
+  context: BrowserContext,
+  options: GuardHumanChallengeOptions,
+): Promise<void> {
+  const check = await detectHumanIntervention(page, undefined, 800);
+  if (!check.needed) {
+    return;
+  }
+
+  if (!options.logger) {
+    throw new HumanInterventionRequiredError(
+      `Human verification / anti-bot challenge detected (${check.selectorText ?? "challenge"}) on ${page.url()}`,
+      check.selectorText ?? "challenge_detected",
+      options.humanIntervention?.remoteUiUrl,
+    );
+  }
+
+  await waitForHumanIntervention(page, {
+    reason: check.selectorText ?? "challenge_detected",
+    logger: options.logger,
+    diagnostics: options.diagnostics,
+    remoteUiEnabled: options.humanIntervention?.enabled ?? false,
+    remoteUiUrl: options.humanIntervention?.remoteUiUrl,
+    notifyWebhookUrl: options.humanIntervention?.notifyWebhookUrl,
+    timeoutMs: options.humanIntervention?.timeoutMs ?? 0,
+  });
+
+  if (options.saveCookiesFile) {
+    await saveCookiesToFile(context, options.saveCookiesFile, options.logger, {
+      mergeWithExisting: true,
+      pruneExpired: true,
+      ownerUid: options.cookieOwnerUid,
+      ownerGid: options.cookieOwnerGid,
+      storeMetadata: {
+        storeId: options.storeId,
+        verified: true,
+        status: "CHALLENGE_CLEARED",
+      },
+    }).catch(() => undefined);
+  }
+}
 
 export const WX_AUTH_SELECTORS: AuthSelectors = {
   profileMenuTrigger: [{ role: "button", name: "profile" }],

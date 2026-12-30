@@ -1,27 +1,22 @@
 import { access } from "node:fs/promises";
 import path from "node:path";
-import type { BrowserContext, Page } from "patchright";
+import type { BrowserContext, Page, Response } from "patchright";
 import {
   HumanInterventionRequiredError,
-  detectHumanIntervention,
-  findFirstVisible,
-  isAnyVisible,
   retryWithBackoff,
   saveCookiesToFile,
   waitForDomStable,
-  waitForHumanIntervention,
   writeFileAtomic,
-  type DiagnosticsCollector,
-  type HumanInterventionLoginConfig,
   type Humanizer,
   type StructuredLogger,
 } from "@rdartus/patchright-kit";
-import { ensureWxLoggedIn, WxSessionError } from "../auth.js";
-import { htmlToMarkdown } from "../markdown/htmlToMarkdown.js";
-import { downloadChapterImages } from "../sites/assets.js";
+import {
+  guardAgainstHumanChallenge,
+  WxSessionError,
+} from "../auth.js";
 import { resolveSiteAdapter } from "../sites/registry.js";
+import { WxSiteAdapter } from "../sites/wx.js";
 import { extractBookSlug } from "../wx/bookPage.js";
-import { WX_CHAPTER_SELECTORS } from "../wx/selectors.js";
 import {
   CHAPTERS_DIRNAME,
   computeContentSha256,
@@ -39,6 +34,95 @@ import type {
 } from "./types.js";
 
 const DEFAULT_MIN_CONTENT_LENGTH = 80;
+const DEFAULT_MANIFEST_FLUSH_EVERY = 10;
+const MAX_RETRY_AFTER_MS = 60_000;
+const NON_RETRYABLE_STATUSES = new Set([404, 410]);
+const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
+
+const WX_FALLBACK_ADAPTER = new WxSiteAdapter();
+
+export class HttpStatusError extends Error {
+  readonly status: number;
+  readonly url: string;
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    status: number,
+    url: string,
+    retryable: boolean,
+    retryAfterMs?: number,
+  ) {
+    super(
+      `HTTP ${status} while fetching ${url}${retryAfterMs ? ` (Retry-After ${retryAfterMs}ms)` : ""}`,
+    );
+    this.name = "HttpStatusError";
+    this.status = status;
+    this.url = url;
+    this.retryable = retryable;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+}
+
+/**
+ * Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into ms,
+ * capped at `maxMs`.
+ */
+export function parseRetryAfterMs(
+  headerValue: string | undefined,
+  maxMs = MAX_RETRY_AFTER_MS,
+): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+  const trimmed = headerValue.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(seconds * 1_000, maxMs);
+    }
+    return undefined;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const delta = Math.max(0, parsedDate - Date.now());
+    return Math.min(delta, maxMs);
+  }
+  return undefined;
+}
+
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return;
+  }
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function assertOkOrThrowHttpStatus(
+  response: Response | null,
+  url: string,
+): { retryAfterMs?: number } {
+  if (!response) {
+    return {};
+  }
+  const status = response.status();
+  if (status < 400) {
+    return {};
+  }
+  if (NON_RETRYABLE_STATUSES.has(status)) {
+    throw new HttpStatusError(status, url, false);
+  }
+  if (TRANSIENT_STATUSES.has(status)) {
+    const retryAfterMs = parseRetryAfterMs(response.headers()["retry-after"]);
+    throw new HttpStatusError(status, url, true, retryAfterMs);
+  }
+  throw new HttpStatusError(status, url, status >= 500);
+}
 
 function countWords(text: string): number {
   const matches = text.trim().match(/\S+/g);
@@ -54,60 +138,9 @@ async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
-async function guardAgainstHumanChallenge(
-  page: Page,
-  context: BrowserContext,
-  options: {
-    logger?: StructuredLogger;
-    diagnostics?: DiagnosticsCollector;
-    humanIntervention?: HumanInterventionLoginConfig;
-    saveCookiesFile?: string;
-    cookieOwnerUid?: number;
-    cookieOwnerGid?: number;
-    storeId: string;
-  },
-): Promise<void> {
-  const check = await detectHumanIntervention(page, undefined, 800);
-  if (!check.needed) {
-    return;
-  }
-
-  if (!options.logger) {
-    throw new HumanInterventionRequiredError(
-      `Human verification / anti-bot challenge detected (${check.selectorText ?? "challenge"}) on ${page.url()}`,
-      check.selectorText ?? "challenge_detected",
-      options.humanIntervention?.remoteUiUrl,
-    );
-  }
-
-  await waitForHumanIntervention(page, {
-    reason: check.selectorText ?? "challenge_detected",
-    logger: options.logger,
-    diagnostics: options.diagnostics,
-    remoteUiEnabled: options.humanIntervention?.enabled ?? false,
-    remoteUiUrl: options.humanIntervention?.remoteUiUrl,
-    notifyWebhookUrl: options.humanIntervention?.notifyWebhookUrl,
-    timeoutMs: options.humanIntervention?.timeoutMs ?? 0,
-  });
-
-  if (options.saveCookiesFile) {
-    await saveCookiesToFile(context, options.saveCookiesFile, options.logger, {
-      mergeWithExisting: true,
-      pruneExpired: true,
-      ownerUid: options.cookieOwnerUid,
-      ownerGid: options.cookieOwnerGid,
-      storeMetadata: {
-        storeId: options.storeId,
-        verified: true,
-        status: "CHALLENGE_CLEARED",
-      },
-    }).catch(() => undefined);
-  }
-}
-
 /**
  * Extracts a single WX chapter page to clean Markdown (kept for backward
- * compatibility with `src/epub.ts`).
+ * compatibility with `src/epub.ts`). Delegates directly to `WxSiteAdapter`.
  */
 export async function extractChapterMarkdownFromPage(
   page: Page,
@@ -121,82 +154,16 @@ export async function extractChapterMarkdownFromPage(
     logger?: StructuredLogger;
   },
 ): Promise<{ status: "ok"; title: string; markdown: string } | { status: "locked"; reason: string }> {
-  await page.goto(chapterUrl, { waitUntil: "domcontentloaded" });
-  await ensureWxLoggedIn(page, { logger: options.logger, throwOnFailure: true });
-  await waitForDomStable(page, { logger: options.logger, settleDelay: 600 });
-
-  const contentMatch = await findFirstVisible(page, WX_CHAPTER_SELECTORS.content, {
-    timeoutMs: 12_000,
-  });
-
-  const paywallCheck = await isAnyVisible(
-    page,
-    WX_CHAPTER_SELECTORS.paywallIndicators,
-    400,
-  );
-  const rawTextLength = await contentMatch.locator
-    .innerText()
-    .then((t) => t.trim().length)
-    .catch(() => 0);
-
-  const minLen = options.minContentLength ?? DEFAULT_MIN_CONTENT_LENGTH;
-  if (paywallCheck.visible && rawTextLength < Math.max(minLen * 3, 400)) {
-    return {
-      status: "locked",
-      reason: `Paywall indicator visible (${paywallCheck.selectorText})`,
-    };
-  }
-
-  let chapterTitle = options.fallbackTitle;
-  const titleMatch = await findFirstVisible(page, WX_CHAPTER_SELECTORS.title, {
-    timeoutMs: 1_500,
-  }).catch(() => null);
-  if (titleMatch) {
-    const candidate = (await titleMatch.locator.textContent().catch(() => ""))?.trim();
-    if (candidate && candidate.length <= 200) {
-      chapterTitle = candidate;
-    }
-  }
-
-  let imageUrlMap: Map<string, string> | undefined;
-  if (options.includeImages && options.bookDir) {
-    imageUrlMap = await downloadChapterImages(
-      page,
-      contentMatch.locator,
-      options.bookDir,
-      options.chapterId.replace(/^ch/i, ""),
-      options.logger,
-    );
-  }
-
-  const markdown = await htmlToMarkdown(contentMatch.locator, {
-    chapterId: options.chapterId,
-    chapterTitle,
-    baseUrl: page.url(),
-    demoteHeadings: true,
-    imageUrlMap,
-  });
-
-  const bodyOnly = markdown.replace(/^#.*$/m, "").trim();
-  if (bodyOnly.length < minLen) {
-    if (paywallCheck.visible) {
-      return {
-        status: "locked",
-        reason: `Content below minimum (${bodyOnly.length} chars) with paywall indicator`,
-      };
-    }
-    throw new Error(
-      `Extracted chapter content too short (${bodyOnly.length} chars < ${minLen}) on ${chapterUrl}`,
-    );
-  }
-
-  return { status: "ok", title: chapterTitle, markdown };
+  const response = await page.goto(chapterUrl, { waitUntil: "domcontentloaded" });
+  assertOkOrThrowHttpStatus(response, chapterUrl);
+  return WX_FALLBACK_ADAPTER.extractChapterContent(page, chapterUrl, options);
 }
 
 /**
  * Incrementally scrapes readable chapters from any supported webnovel site into
- * `<ebooksDir>/books/<slug>/` with atomic per-chapter writes, crash-safe manifest.json,
- * adaptive per-site pacing, and Cloudflare/CAPTCHA human-in-the-loop protection.
+ * `<ebooksDir>/books/<slug>/` with atomic per-chapter writes, batched crash-safe
+ * manifest.json flushes, HTTP status awareness, adaptive per-site pacing, and
+ * Cloudflare/CAPTCHA human-in-the-loop protection.
  */
 export async function scrapeBookToMarkdown(
   page: Page,
@@ -217,6 +184,7 @@ export async function scrapeBookToMarkdown(
     convertCoverWebpToJpeg = true,
     dryRun = false,
     minContentLength = DEFAULT_MIN_CONTENT_LENGTH,
+    manifestFlushEvery = DEFAULT_MANIFEST_FLUSH_EVERY,
     customSelectors,
     humanIntervention,
     diagnostics,
@@ -241,6 +209,7 @@ export async function scrapeBookToMarkdown(
   );
   const recycleEveryChapters =
     options.recycleEveryChapters ?? adapter.defaultPacing.recycleEveryChapters;
+  const flushThreshold = Math.max(1, manifestFlushEvery);
 
   const slug = options.slugOverride
     ? options.slugOverride
@@ -267,13 +236,15 @@ export async function scrapeBookToMarkdown(
         start_chapter: startChapter,
         end_chapter: endChapter,
         max_chapters: maxChapters,
+        manifest_flush_every: flushThreshold,
       },
     },
   );
 
   let activeContext = context;
 
-  await page.goto(bookUrl, { waitUntil: "domcontentloaded" });
+  const bookResponse = await page.goto(bookUrl, { waitUntil: "domcontentloaded" });
+  // Always check Cloudflare/human challenge BEFORE rejecting HTTP 403/503 status codes.
   await guardAgainstHumanChallenge(page, activeContext, {
     logger,
     diagnostics,
@@ -283,6 +254,7 @@ export async function scrapeBookToMarkdown(
     cookieOwnerGid,
     storeId: adapter.id,
   });
+  assertOkOrThrowHttpStatus(bookResponse, bookUrl);
   await adapter.ensureReady?.(page, { logger, humanizer, customSelectors });
   await waitForDomStable(page, { logger });
 
@@ -354,7 +326,26 @@ export async function scrapeBookToMarkdown(
     await writeBookManifest(bookDir, manifest);
   }
 
+  let manifestDirty = false;
+  let pendingManifestWrites = 0;
+
+  const flushManifestIfNeeded = async (force = false): Promise<void> => {
+    if (dryRun || !manifestDirty) {
+      return;
+    }
+    if (!force && pendingManifestWrites < flushThreshold) {
+      return;
+    }
+    manifest.chapters = Array.from(byUrl.values()).sort(
+      (a, b) => a.index - b.index,
+    );
+    await writeBookManifest(bookDir, manifest);
+    manifestDirty = false;
+    pendingManifestWrites = 0;
+  };
+
   let scrapedCount = 0;
+  let lastRecycledAtCount = 0;
   let skippedCount = 0;
   let lockedCount = 0;
   let errorCount = 0;
@@ -431,7 +422,8 @@ export async function scrapeBookToMarkdown(
         const outcome = await retryWithBackoff(
           async () => {
             const tab = await ensureChapterPage();
-            await tab.goto(ch.url, { waitUntil: "domcontentloaded" });
+            const response = await tab.goto(ch.url, { waitUntil: "domcontentloaded" });
+            // Always check Cloudflare/human challenge BEFORE rejecting HTTP 403/503 status codes.
             await guardAgainstHumanChallenge(tab, activeContext, {
               logger,
               diagnostics,
@@ -441,6 +433,24 @@ export async function scrapeBookToMarkdown(
               cookieOwnerGid,
               storeId: adapter.id,
             });
+            try {
+              assertOkOrThrowHttpStatus(response, ch.url);
+            } catch (httpErr) {
+              if (
+                httpErr instanceof HttpStatusError &&
+                httpErr.retryable &&
+                httpErr.retryAfterMs &&
+                httpErr.retryAfterMs > 0
+              ) {
+                logger?.warn(
+                  "EBOOK_HTTP_RETRY_AFTER",
+                  `Honoring Retry-After (${httpErr.retryAfterMs}ms) on HTTP ${httpErr.status}`,
+                  { url: ch.url },
+                );
+                await sleep(httpErr.retryAfterMs);
+              }
+              throw httpErr;
+            }
             return adapter.extractChapterContent(tab, ch.url, {
               chapterId,
               fallbackTitle: ch.title,
@@ -456,9 +466,18 @@ export async function scrapeBookToMarkdown(
             maxAttempts: 3,
             baseDelayMs: adapter.capabilities.conservativePacing ? 1_500 : 600,
             maxDelayMs: adapter.capabilities.conservativePacing ? 8_000 : 5_000,
-            shouldRetry: (err) =>
-              !(err instanceof WxSessionError) &&
-              !(err instanceof HumanInterventionRequiredError),
+            shouldRetry: (err) => {
+              if (
+                err instanceof WxSessionError ||
+                err instanceof HumanInterventionRequiredError
+              ) {
+                return false;
+              }
+              if (err instanceof HttpStatusError && !err.retryable) {
+                return false;
+              }
+              return true;
+            },
             onRetry: (err, attempt, delayMs) => {
               logger?.warn(
                 "EBOOK_CHAPTER_RETRY",
@@ -514,10 +533,9 @@ export async function scrapeBookToMarkdown(
         }
 
         byUrl.set(ch.url, entry);
-        manifest.chapters = Array.from(byUrl.values()).sort(
-          (a, b) => a.index - b.index,
-        );
-        await writeBookManifest(bookDir, manifest);
+        manifestDirty = true;
+        pendingManifestWrites += 1;
+        await flushManifestIfNeeded(false);
       } catch (error) {
         if (
           error instanceof WxSessionError ||
@@ -539,10 +557,9 @@ export async function scrapeBookToMarkdown(
           scrapedAt: new Date().toISOString(),
         };
         byUrl.set(ch.url, entry);
-        manifest.chapters = Array.from(byUrl.values()).sort(
-          (a, b) => a.index - b.index,
-        );
-        await writeBookManifest(bookDir, manifest);
+        manifestDirty = true;
+        pendingManifestWrites += 1;
+        await flushManifestIfNeeded(false);
         logger?.error("EBOOK_CHAPTER_ERROR", `Failed to scrape chapter ${ch.index}: ${message}`, {
           url: ch.url,
         });
@@ -550,13 +567,24 @@ export async function scrapeBookToMarkdown(
 
       if (
         scrapedCount > 0 &&
+        scrapedCount !== lastRecycledAtCount &&
         scrapedCount % recycleEveryChapters === 0 &&
         onRecycleBrowser
       ) {
+        lastRecycledAtCount = scrapedCount;
         logger?.info(
           "EBOOK_BROWSER_RECYCLE",
           `Recycling browser after ${scrapedCount} scraped chapter(s)`,
         );
+        await flushManifestIfNeeded(true);
+        if (saveCookiesFile && logger) {
+          await saveCookiesToFile(activeContext, saveCookiesFile, logger, {
+            mergeWithExisting: true,
+            pruneExpired: true,
+            ownerUid: cookieOwnerUid,
+            ownerGid: cookieOwnerGid,
+          }).catch(() => undefined);
+        }
         await closeChapterPage();
         const recycled = await onRecycleBrowser();
         if (recycled?.context) {
@@ -577,6 +605,7 @@ export async function scrapeBookToMarkdown(
       }
     }
   } finally {
+    await flushManifestIfNeeded(true);
     await closeChapterPage();
   }
 

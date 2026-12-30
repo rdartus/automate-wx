@@ -1,5 +1,7 @@
+import { stripIllegalXmlChars } from "../markdown/normalise.js";
+
 export function escapeXml(text: string): string {
-  return text
+  return stripIllegalXmlChars(text)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -153,6 +155,16 @@ function renderInline(
       }
     }
 
+    // Bold __...__
+    if (input.startsWith("__", i) && isWordBoundaryBefore(input, i)) {
+      const end = findClosingDelimiter(input, i + 2, "__");
+      if (end !== -1 && end > i + 2 && isWordBoundaryAfter(input, end + 2)) {
+        out += `<strong>${renderInline(input.slice(i + 2, end), footnotes, usedFootnotes, rewriteAssetPath)}</strong>`;
+        i = end + 2;
+        continue;
+      }
+    }
+
     // Strikethrough ~~...~~
     if (input.startsWith("~~", i)) {
       const end = findClosingDelimiter(input, i + 2, "~~");
@@ -163,10 +175,31 @@ function renderInline(
       }
     }
 
-    // Italic *...*
+    // Italic *...* (skips nested **...** runs so `*a **b** c*` renders properly)
     if (input[i] === "*" && input[i + 1] !== " " && input[i + 1] !== undefined) {
-      const end = findClosingDelimiter(input, i + 1, "*");
+      const end = findClosingSingleEmphasis(input, i + 1, "*");
       if (end !== -1 && end > i + 1 && input[end - 1] !== " ") {
+        out += `<em>${renderInline(input.slice(i + 1, end), footnotes, usedFootnotes, rewriteAssetPath)}</em>`;
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Italic _..._ (requires non-alphanumeric boundaries so snake_case stays literal)
+    if (
+      input[i] === "_" &&
+      input[i + 1] !== " " &&
+      input[i + 1] !== "_" &&
+      input[i + 1] !== undefined &&
+      isWordBoundaryBefore(input, i)
+    ) {
+      const end = findClosingSingleEmphasis(input, i + 1, "_");
+      if (
+        end !== -1 &&
+        end > i + 1 &&
+        input[end - 1] !== " " &&
+        isWordBoundaryAfter(input, end + 1)
+      ) {
         out += `<em>${renderInline(input.slice(i + 1, end), footnotes, usedFootnotes, rewriteAssetPath)}</em>`;
         i = end + 1;
         continue;
@@ -225,6 +258,18 @@ function findClosingParen(text: string, start: number): number {
   return -1;
 }
 
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[a-zA-Z0-9]/.test(ch));
+}
+
+function isWordBoundaryBefore(text: string, index: number): boolean {
+  return !isWordChar(text[index - 1]);
+}
+
+function isWordBoundaryAfter(text: string, index: number): boolean {
+  return !isWordChar(text[index]);
+}
+
 function findClosingDelimiter(text: string, from: number, delim: string): number {
   for (let i = from; i <= text.length - delim.length; i += 1) {
     if (text[i] === "\\") {
@@ -232,6 +277,42 @@ function findClosingDelimiter(text: string, from: number, delim: string): number
       continue;
     }
     if (text.startsWith(delim, i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Finds the closing single emphasis marker (`*` or `_`), skipping paired
+ * double/triple markers (`**` / `***` / `__`) so nested bold-inside-italic works.
+ */
+function findClosingSingleEmphasis(
+  text: string,
+  from: number,
+  marker: "*" | "_",
+): number {
+  const double = marker + marker;
+  let nestedDoubleOpen = false;
+  for (let i = from; i < text.length; i += 1) {
+    if (text[i] === "\\") {
+      i += 1;
+      continue;
+    }
+    if (text.startsWith(marker + marker + marker, i)) {
+      if (nestedDoubleOpen) {
+        // Closing `**` followed immediately by closing `*`
+        return i + 2;
+      }
+      i += 2;
+      continue;
+    }
+    if (text.startsWith(double, i)) {
+      nestedDoubleOpen = !nestedDoubleOpen;
+      i += 1;
+      continue;
+    }
+    if (text[i] === marker && !nestedDoubleOpen) {
       return i;
     }
   }
@@ -331,34 +412,42 @@ function renderListLines(
     if (startIdx >= items.length) {
       return ["", startIdx];
     }
-    const tag = items[startIdx].ordered ? "ol" : "ul";
-    let html = `<${tag}>\n`;
+    let out = "";
     let idx = startIdx;
     while (idx < items.length && items[idx].indent >= minIndent) {
-      const item = items[idx];
-      if (item.indent > minIndent) {
-        const [nested, nextIdx] = build(idx, item.indent);
-        html += nested;
-        idx = nextIdx;
-        continue;
+      const currentOrdered = items[idx].ordered;
+      const tag = currentOrdered ? "ol" : "ul";
+      out += `<${tag}>\n`;
+      while (
+        idx < items.length &&
+        items[idx].indent >= minIndent &&
+        (items[idx].indent > minIndent || items[idx].ordered === currentOrdered)
+      ) {
+        const item = items[idx];
+        if (item.indent > minIndent) {
+          const [nested, nextIdx] = build(idx, item.indent);
+          out += nested;
+          idx = nextIdx;
+          continue;
+        }
+        const content = renderInline(
+          item.text,
+          footnotes,
+          usedFootnotes,
+          rewriteAssetPath,
+        );
+        idx += 1;
+        if (idx < items.length && items[idx].indent > minIndent) {
+          const [nested, nextIdx] = build(idx, items[idx].indent);
+          out += `<li>${content}\n${nested}</li>\n`;
+          idx = nextIdx;
+        } else {
+          out += `<li>${content}</li>\n`;
+        }
       }
-      const content = renderInline(
-        item.text,
-        footnotes,
-        usedFootnotes,
-        rewriteAssetPath,
-      );
-      idx += 1;
-      if (idx < items.length && items[idx].indent > minIndent) {
-        const [nested, nextIdx] = build(idx, items[idx].indent);
-        html += `<li>${content}\n${nested}</li>\n`;
-        idx = nextIdx;
-      } else {
-        html += `<li>${content}</li>\n`;
-      }
+      out += `</${tag}>\n`;
     }
-    html += `</${tag}>\n`;
-    return [html, idx];
+    return [out, idx];
   };
 
   if (items.length === 0) {
@@ -367,19 +456,14 @@ function renderListLines(
   return build(0, items[0].indent)[0];
 }
 
-/**
- * Converts a chapter Markdown document into an XHTML5 body fragment + extracted title.
- */
-export function markdownToXhtmlFragment(
-  markdown: string,
-  fallbackTitle: string,
-  options: { rewriteAssetPath?: (src: string) => string } = {},
-): MarkdownXhtmlResult {
-  const rawLines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const { bodyLines, footnotes } = extractFootnoteDefs(rawLines);
-  const usedFootnotes: string[] = [];
+function renderBlocks(
+  bodyLines: string[],
+  footnotes: ReadonlyMap<string, FootnoteDef>,
+  usedFootnotes: string[],
+  rewriteAssetPath?: (src: string) => string,
+  onTitle?: (title: string) => void,
+): string[] {
   const blocks: string[] = [];
-  let extractedTitle: string | undefined;
 
   let i = 0;
   while (i < bodyLines.length) {
@@ -418,11 +502,11 @@ export function markdownToXhtmlFragment(
     if (headingMatch) {
       const level = headingMatch[1].length;
       const rawText = headingMatch[2].trim();
-      if (!extractedTitle && level === 1) {
-        extractedTitle = unescapeMarkdownBackslash(rawText);
+      if (level === 1 && onTitle) {
+        onTitle(unescapeMarkdownBackslash(rawText));
       }
       blocks.push(
-        `<h${level}>${renderInline(rawText, footnotes, usedFootnotes, options.rewriteAssetPath)}</h${level}>`,
+        `<h${level}>${renderInline(rawText, footnotes, usedFootnotes, rewriteAssetPath)}</h${level}>`,
       );
       i += 1;
       continue;
@@ -435,23 +519,20 @@ export function markdownToXhtmlFragment(
       continue;
     }
 
-    // Blockquote
+    // Blockquote (recursively parses inner lists, headings, code blocks, nested quotes)
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
       while (i < bodyLines.length && bodyLines[i].trim().startsWith(">")) {
         quoteLines.push(bodyLines[i].trim().replace(/^>\s?/, ""));
         i += 1;
       }
-      const quoteParas = quoteLines
-        .join("\n")
-        .split(/\n{2,}/)
-        .map((p) => p.trim())
-        .filter(Boolean)
-        .map(
-          (p) =>
-            `<p>${renderInline(p, footnotes, usedFootnotes, options.rewriteAssetPath)}</p>`,
-        );
-      blocks.push(`<blockquote>\n${quoteParas.join("\n")}\n</blockquote>`);
+      const innerBlocks = renderBlocks(
+        quoteLines,
+        footnotes,
+        usedFootnotes,
+        rewriteAssetPath,
+      );
+      blocks.push(`<blockquote>\n${innerBlocks.join("\n")}\n</blockquote>`);
       continue;
     }
 
@@ -475,7 +556,7 @@ export function markdownToXhtmlFragment(
       const thead = `<thead><tr>${headerCells
         .map(
           (c) =>
-            `<th>${renderInline(c, footnotes, usedFootnotes, options.rewriteAssetPath)}</th>`,
+            `<th>${renderInline(c, footnotes, usedFootnotes, rewriteAssetPath)}</th>`,
         )
         .join("")}</tr></thead>`;
       const tbody =
@@ -486,7 +567,7 @@ export function markdownToXhtmlFragment(
                   `<tr>${r
                     .map(
                       (c) =>
-                        `<td>${renderInline(c, footnotes, usedFootnotes, options.rewriteAssetPath)}</td>`,
+                        `<td>${renderInline(c, footnotes, usedFootnotes, rewriteAssetPath)}</td>`,
                     )
                     .join("")}</tr>`,
               )
@@ -508,7 +589,7 @@ export function markdownToXhtmlFragment(
           listLines,
           footnotes,
           usedFootnotes,
-          options.rewriteAssetPath,
+          rewriteAssetPath,
         ),
       );
       continue;
@@ -537,10 +618,38 @@ export function markdownToXhtmlFragment(
     const paraRaw = paraLines.join("\n").trim();
     if (paraRaw) {
       blocks.push(
-        `<p>${renderInline(paraRaw, footnotes, usedFootnotes, options.rewriteAssetPath)}</p>`,
+        `<p>${renderInline(paraRaw, footnotes, usedFootnotes, rewriteAssetPath)}</p>`,
       );
     }
   }
+
+  return blocks;
+}
+
+/**
+ * Converts a chapter Markdown document into an XHTML5 body fragment + extracted title.
+ */
+export function markdownToXhtmlFragment(
+  markdown: string,
+  fallbackTitle: string,
+  options: { rewriteAssetPath?: (src: string) => string } = {},
+): MarkdownXhtmlResult {
+  const rawLines = stripIllegalXmlChars(markdown).replace(/\r\n?/g, "\n").split("\n");
+  const { bodyLines, footnotes } = extractFootnoteDefs(rawLines);
+  const usedFootnotes: string[] = [];
+  let extractedTitle: string | undefined;
+
+  const blocks = renderBlocks(
+    bodyLines,
+    footnotes,
+    usedFootnotes,
+    options.rewriteAssetPath,
+    (title) => {
+      if (!extractedTitle) {
+        extractedTitle = title;
+      }
+    },
+  );
 
   // Strip trailing <hr/> right before footnotes section to avoid double divider
   if (usedFootnotes.length > 0 && blocks.length > 0 && blocks[blocks.length - 1] === "<hr/>") {

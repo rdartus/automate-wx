@@ -202,6 +202,7 @@ export async function resolveBookBuildInputs(
         chapters.push({
           index: entry.index,
           title: entry.title || deriveChapterTitle(entry.filename, markdown),
+          ...(entry.volume ? { volume: entry.volume } : {}),
           filename: entry.filename,
           absolutePath: absPath,
           markdown,

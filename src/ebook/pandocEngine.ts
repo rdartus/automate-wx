@@ -23,6 +23,16 @@ export interface PandocVersion {
 export const PANDOC_INPUT_FORMAT =
   "markdown+footnotes+pipe_tables+strikeout+escaped_line_breaks-tex_math_dollars";
 
+/**
+ * When a novel has more chapters than this threshold, chapter paths are written
+ * to a temporary Pandoc `--defaults` YAML file to avoid OS `ARG_MAX` / `E2BIG` errors.
+ */
+export const PANDOC_INLINE_ARGS_THRESHOLD = 200;
+
+export interface PandocEpubEngineOptions {
+  inlineArgsThreshold?: number;
+}
+
 export async function defaultPandocRunner(
   args: readonly string[],
 ): Promise<PandocExecResult> {
@@ -75,6 +85,7 @@ export async function detectPandocVersion(
  */
 export function buildPandocArgs(options: {
   chapterFiles: readonly string[];
+  defaultsFile?: string;
   metadataFile: string;
   cssFile: string;
   coverFile?: string;
@@ -88,7 +99,9 @@ export function buildPandocArgs(options: {
       : "--epub-chapter-level=1";
 
   const args: string[] = [
-    ...options.chapterFiles,
+    ...(options.defaultsFile
+      ? [`--defaults=${options.defaultsFile}`]
+      : options.chapterFiles),
     "-f",
     PANDOC_INPUT_FORMAT,
     "-t",
@@ -123,10 +136,16 @@ export function buildPandocArgs(options: {
 export class PandocEpubEngine implements EpubEngine {
   readonly name = "pandoc" as const;
   readonly #runner: PandocExecRunner;
+  readonly #inlineArgsThreshold: number;
   #cachedVersion: PandocVersion | null | undefined;
 
-  constructor(runner: PandocExecRunner = defaultPandocRunner) {
+  constructor(
+    runner: PandocExecRunner = defaultPandocRunner,
+    options: PandocEpubEngineOptions = {},
+  ) {
     this.#runner = runner;
+    this.#inlineArgsThreshold =
+      options.inlineArgsThreshold ?? PANDOC_INLINE_ARGS_THRESHOLD;
   }
 
   async getVersion(): Promise<PandocVersion | null> {
@@ -161,8 +180,21 @@ export class PandocEpubEngine implements EpubEngine {
         resourcePaths.push(path.dirname(input.chapters[0].absolutePath));
       }
 
+      const chapterFiles = input.chapters.map((c) => c.absolutePath);
+      let defaultsFile: string | undefined;
+      if (chapterFiles.length > this.#inlineArgsThreshold) {
+        defaultsFile = path.join(tempDir, "inputs.yaml");
+        const yamlLines = [
+          "input-files:",
+          ...chapterFiles.map((file) => `  - ${JSON.stringify(file)}`),
+          "",
+        ];
+        await writeFile(defaultsFile, yamlLines.join("\n"), "utf8");
+      }
+
       const args = buildPandocArgs({
-        chapterFiles: input.chapters.map((c) => c.absolutePath),
+        chapterFiles,
+        ...(defaultsFile ? { defaultsFile } : {}),
         metadataFile,
         cssFile,
         coverFile: input.coverFilePath,

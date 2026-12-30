@@ -8,12 +8,14 @@ import {
   type StructuredLogger,
 } from "@rdartus/patchright-kit";
 import type { BookMetadata } from "../ebook/types.js";
+import { fetchValidatedImageBytes } from "../sites/assets.js";
 import { WX_BOOK_SELECTORS } from "./selectors.js";
 
 /**
- * Timer displayed when the daily free-chapter reset just occurred (safe to proceed).
+ * Timer values displayed when the daily free-chapter reset just occurred (safe to proceed).
  */
 export const TIMER_READY = "23:00:00";
+const READY_TIMERS = new Set([TIMER_READY, "24:00:00", "00:00:00"]);
 
 export interface BookStatusSummary {
   isFreeForAll: boolean;
@@ -112,7 +114,7 @@ export function parseBookStatusTexts(
     isFreeForAll,
     freeCount,
     ...(timer !== undefined ? { timer } : {}),
-    isTimerBlocking: Boolean(timer && timer !== TIMER_READY),
+    isTimerBlocking: Boolean(timer && !READY_TIMERS.has(timer)),
   };
 }
 
@@ -269,8 +271,13 @@ export async function extractChapterList(
       }
       seen.add(href);
 
-      // Collect text tokens separated by element boundaries so adjacent spans like
-      // `<span>Chapter 1</span><span>Owned</span>` never concatenate into "Chapter 1Owned".
+      // Inline checks avoid inner named functions (which esbuild/tsx wraps with
+      // `__name(...)`, causing ReferenceError inside browser page.evaluate()).
+      const badgeOnlyRe = /^(owned|wait|free|locked|vip|advance)$/i;
+
+      // Extract the chapter title from non-badge elements/text tokens so words like
+      // "Free", "Wait", "Owned", or "VIP" inside a real chapter title are preserved intact.
+      const titleParts: string[] = [];
       const textParts: string[] = [];
       const walker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
       let currentNode: Node | null = walker.nextNode();
@@ -278,12 +285,53 @@ export async function extractChapterList(
         const part = (currentNode.textContent || "").replace(/\s+/g, " ").trim();
         if (part) {
           textParts.push(part);
+          let insideBadge = false;
+          let parent = currentNode.parentElement;
+          while (parent && parent !== anchor) {
+            const pTitle = (parent.getAttribute("title") || "").toLowerCase();
+            if (
+              pTitle === "wait" ||
+              pTitle.includes("lock") ||
+              pTitle.includes("vip") ||
+              parent.getAttribute("data-locked") === "true"
+            ) {
+              insideBadge = true;
+              break;
+            }
+            parent = parent.parentElement;
+          }
+          if (!insideBadge && !badgeOnlyRe.test(part)) {
+            titleParts.push(part);
+          }
         }
         currentNode = walker.nextNode();
       }
       const text = textParts.join(" ").trim();
-      const titleEl = anchor.querySelector("span, div, p");
-      const rawTitle = (titleEl?.textContent || text).replace(/\s+/g, " ").trim();
+      const candidateEls = Array.from(anchor.querySelectorAll("span, div, p"));
+      let firstNonBadgeChild: Element | undefined;
+      for (const el of candidateEls) {
+        const elTitle = (el.getAttribute("title") || "").toLowerCase();
+        if (
+          elTitle === "wait" ||
+          elTitle.includes("lock") ||
+          elTitle.includes("vip") ||
+          el.getAttribute("data-locked") === "true"
+        ) {
+          continue;
+        }
+        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (t.length > 0 && !badgeOnlyRe.test(t)) {
+          firstNonBadgeChild = el;
+          break;
+        }
+      }
+      const rawTitle = (
+        firstNonBadgeChild?.textContent ||
+        titleParts.join(" ") ||
+        text
+      )
+        .replace(/\s+/g, " ")
+        .trim();
       const isOwned =
         /\bowned\b/i.test(text) ||
         textParts.some((part) => /^owned$/i.test(part));
@@ -312,15 +360,10 @@ export async function extractChapterList(
         }
       }
 
-      const cleanTitle = rawTitle
-        .replace(/\b(owned|wait|free|locked|vip)\b/gi, "")
-        .replace(/\s+/g, " ")
-        .trim();
-
       results.push({
         href,
         text,
-        title: cleanTitle || rawTitle || href,
+        title: rawTitle || href,
         ...(volume ? { volume } : {}),
         isOwned,
         isWait,
@@ -560,14 +603,9 @@ export async function downloadBookCover(
     return undefined;
   }
 
-  const absoluteUrl = new URL(resolvedUrl, page.url()).href;
-  const response = await page.context().request.get(absoluteUrl);
-  if (!response.ok()) {
-    throw new Error(`Failed to download cover (${response.status()}): ${absoluteUrl}`);
-  }
-
-  let bytes: Uint8Array = await response.body();
-  let format = detectImageFormat(bytes, response.headers()["content-type"]);
+  const fetched = await fetchValidatedImageBytes(page, resolvedUrl);
+  let bytes: Uint8Array = fetched.bytes;
+  let format = detectImageFormat(bytes, fetched.contentType);
 
   if (format.ext === "webp" && convertWebpToJpeg) {
     const converted = await tryConvertWebpToJpegInBrowser(page, bytes);

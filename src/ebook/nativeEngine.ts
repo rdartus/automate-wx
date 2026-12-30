@@ -135,7 +135,7 @@ export class NativeEpubEngine implements EpubEngine {
     }
 
     const rewriteAssetPath = (src: string): string => {
-      const clean = src.replace(/\\/g, "/").replace(/^\.?\//, "");
+      const clean = src.replace(/\\/g, "/").replace(/^(?:\.\.?\/)+/, "");
       return (
         assetMap.get(clean) ??
         assetMap.get(path.posix.basename(clean)) ??
@@ -148,6 +148,7 @@ export class NativeEpubEngine implements EpubEngine {
       id: string;
       href: string;
       title: string;
+      volume?: string;
     }
     const tocEntries: TocEntry[] = [];
 
@@ -179,16 +180,64 @@ export class NativeEpubEngine implements EpubEngine {
         id: itemId,
         href,
         title: fragment.title,
+        ...(chapter.volume ? { volume: chapter.volume } : {}),
       });
     }
 
+    // Group contiguous chapters by volume when volume metadata is present
+    const hasVolumes = tocEntries.some((e) => Boolean(e.volume));
+    interface TocGroup {
+      volume?: string;
+      items: TocEntry[];
+    }
+    const tocGroups: TocGroup[] = [];
+    if (hasVolumes) {
+      for (const entry of tocEntries) {
+        const last = tocGroups[tocGroups.length - 1];
+        if (last && last.volume === entry.volume) {
+          last.items.push(entry);
+        } else {
+          tocGroups.push({
+            ...(entry.volume ? { volume: entry.volume } : {}),
+            items: [entry],
+          });
+        }
+      }
+    }
+
     // Navigation document (EPUB 3)
-    const navListItems = tocEntries
-      .map(
-        (entry) =>
-          `        <li><a href="${escapeXml(entry.href)}">${escapeXml(entry.title)}</a></li>`,
-      )
-      .join("\n");
+    const navListItems = hasVolumes
+      ? tocGroups
+          .map((group) => {
+            if (!group.volume) {
+              return group.items
+                .map(
+                  (entry) =>
+                    `        <li><a href="${escapeXml(entry.href)}">${escapeXml(entry.title)}</a></li>`,
+                )
+                .join("\n");
+            }
+            const firstHref = group.items[0].href;
+            const children = group.items
+              .map(
+                (entry) =>
+                  `            <li><a href="${escapeXml(entry.href)}">${escapeXml(entry.title)}</a></li>`,
+              )
+              .join("\n");
+            return `        <li>
+          <a href="${escapeXml(firstHref)}">${escapeXml(group.volume)}</a>
+          <ol>
+${children}
+          </ol>
+        </li>`;
+          })
+          .join("\n")
+      : tocEntries
+          .map(
+            (entry) =>
+              `        <li><a href="${escapeXml(entry.href)}">${escapeXml(entry.title)}</a></li>`,
+          )
+          .join("\n");
     const navXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${escapeXml(lang)}" lang="${escapeXml(lang)}">
@@ -213,19 +262,57 @@ ${navListItems}
     });
 
     // Legacy NCX (EPUB 2 compatibility for older readers)
-    const ncxPoints = tocEntries
-      .map(
-        (entry, idx) => `    <navPoint id="navPoint-${idx + 1}" playOrder="${idx + 1}">
+    let playOrder = 1;
+    let navPointCounter = 1;
+    const ncxPoints = hasVolumes
+      ? tocGroups
+          .map((group) => {
+            if (!group.volume) {
+              return group.items
+                .map((entry) => {
+                  const id = navPointCounter++;
+                  const order = playOrder++;
+                  return `    <navPoint id="navPoint-${id}" playOrder="${order}">
+      <navLabel><text>${escapeXml(entry.title)}</text></navLabel>
+      <content src="${escapeXml(entry.href)}"/>
+    </navPoint>`;
+                })
+                .join("\n");
+            }
+            const groupId = navPointCounter++;
+            const groupOrder = playOrder++;
+            const firstHref = group.items[0].href;
+            const childXml = group.items
+              .map((entry) => {
+                const id = navPointCounter++;
+                const order = playOrder++;
+                return `      <navPoint id="navPoint-${id}" playOrder="${order}">
+        <navLabel><text>${escapeXml(entry.title)}</text></navLabel>
+        <content src="${escapeXml(entry.href)}"/>
+      </navPoint>`;
+              })
+              .join("\n");
+            return `    <navPoint id="navPoint-${groupId}" playOrder="${groupOrder}">
+      <navLabel><text>${escapeXml(group.volume)}</text></navLabel>
+      <content src="${escapeXml(firstHref)}"/>
+${childXml}
+    </navPoint>`;
+          })
+          .join("\n")
+      : tocEntries
+          .map(
+            (entry, idx) => `    <navPoint id="navPoint-${idx + 1}" playOrder="${idx + 1}">
       <navLabel><text>${escapeXml(entry.title)}</text></navLabel>
       <content src="${escapeXml(entry.href)}"/>
     </navPoint>`,
-      )
-      .join("\n");
+          )
+          .join("\n");
+    const ncxDepth = hasVolumes ? 2 : 1;
     const tocNcx = `<?xml version="1.0" encoding="utf-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
     <meta name="dtb:uid" content="${escapeXml(identifier)}"/>
-    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:depth" content="${ncxDepth}"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
   </head>

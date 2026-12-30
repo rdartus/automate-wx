@@ -1,15 +1,24 @@
 import type { BrowserContext, Page } from "patchright";
 import {
+  isAnyVisible,
   waitForDomStable,
+  type DiagnosticsCollector,
+  type HumanInterventionLoginConfig,
   type Humanizer,
   type StructuredLogger,
 } from "@rdartus/patchright-kit";
-import { ensureWxLoggedIn } from "./auth.js";
+import { ensureWxLoggedIn, guardAgainstHumanChallenge } from "./auth.js";
+import { WX_CHAPTER_SELECTORS } from "./wx/selectors.js";
 
 export interface GoChapterOptions {
   logger?: StructuredLogger;
   humanizer?: Humanizer;
   closeAfterOpen?: boolean;
+  diagnostics?: DiagnosticsCollector;
+  humanIntervention?: HumanInterventionLoginConfig;
+  saveCookiesFile?: string;
+  cookieOwnerUid?: number;
+  cookieOwnerGid?: number;
 }
 
 /**
@@ -31,8 +40,30 @@ export async function goChapter(
   const page = await context.newPage();
   try {
     await page.goto(chapterUrl, { waitUntil: "domcontentloaded" });
-    await ensureWxLoggedIn(page, { logger });
+    await guardAgainstHumanChallenge(page, context, {
+      logger,
+      diagnostics: options.diagnostics,
+      humanIntervention: options.humanIntervention,
+      saveCookiesFile: options.saveCookiesFile,
+      cookieOwnerUid: options.cookieOwnerUid,
+      cookieOwnerGid: options.cookieOwnerGid,
+      storeId: "wx",
+    });
+    await ensureWxLoggedIn(page, { logger, throwOnFailure: true });
     await waitForDomStable(page, { logger });
+
+    const paywallCheck = await isAnyVisible(
+      page,
+      WX_CHAPTER_SELECTORS.paywallIndicators,
+      300,
+    );
+    if (paywallCheck.visible) {
+      logger?.warn(
+        "CHAPTER_PAYWALL_WARN",
+        `Paywall indicator still visible after opening chapter (${paywallCheck.selectorText})`,
+        { url: chapterUrl },
+      );
+    }
 
     if (closeAfterOpen) {
       await page.close().catch(() => undefined);

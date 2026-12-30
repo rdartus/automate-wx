@@ -26,10 +26,10 @@ describe("markdown escaping and inline helpers", () => {
     assert.equal(wrapInlineEmphasis("strike", "~~"), "~~strike~~");
   });
 
-  it("decodes named, decimal, and hex HTML entities", () => {
+  it("decodes named, decimal, and hex HTML entities including accented Latin characters", () => {
     assert.equal(
-      decodeHtmlEntities("A &amp; B &mdash; &ldquo;hi&rdquo; &#39;ok&#39; &#x2192;"),
-      "A & B — “hi” 'ok' →",
+      decodeHtmlEntities("A &amp; B &mdash; &ldquo;hi&rdquo; &#39;ok&#39; &#x2192; &Eacute;l&egrave;ve &ccedil;a &oelig;uvre"),
+      "A & B — “hi” 'ok' → Élève ça œuvre",
     );
   });
 });

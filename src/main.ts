@@ -17,6 +17,7 @@ import {
   type NovelSourceConfig,
 } from "./config.js";
 import { compileBookBySlug, scrapeBookToMarkdown } from "./ebook/index.js";
+import { sendRunSummaryWebhook } from "./notify.js";
 import { checkin, checkout } from "./reward.js";
 import { resolveSiteAdapter } from "./sites/registry.js";
 
@@ -80,21 +81,27 @@ export async function main(): Promise<void> {
         }),
       });
 
+      const runStartedAt = Date.now();
       const bookErrors: Array<{ url: string; message: string }> = [];
       const completedDuringRun = new Set<string>();
       let unlockedTotal = 0;
+      let chaptersScrapedTotal = 0;
+
+      const challengeOpts = {
+        diagnostics,
+        humanIntervention: session.humanIntervention,
+        saveCookiesFile: runtime.saveSessionCookies
+          ? runtime.sessionCookiesFile
+          : undefined,
+        cookieOwnerUid: runtime.cookieOwnerUid,
+        cookieOwnerGid: runtime.cookieOwnerGid,
+      };
 
       if (needsWxAuth && wxSiteUrl) {
         await login(session.page, session.context, wxSiteUrl, {
           logger,
           humanizer,
-          diagnostics,
-          humanIntervention: session.humanIntervention,
-          saveCookiesFile: runtime.saveSessionCookies
-            ? runtime.sessionCookiesFile
-            : undefined,
-          cookieOwnerUid: runtime.cookieOwnerUid,
-          cookieOwnerGid: runtime.cookieOwnerGid,
+          ...challengeOpts,
         });
 
         if (config.unlock.length > 0) {
@@ -103,6 +110,8 @@ export async function main(): Promise<void> {
             logger,
             humanizer,
             dryRun: runtime.wxDryRun,
+            context: session.context,
+            ...challengeOpts,
           });
 
           logger.info("CHECKOUT_START", "Running initial rewards checkout", {
@@ -112,6 +121,8 @@ export async function main(): Promise<void> {
             logger,
             humanizer,
             dryRun: runtime.wxDryRun,
+            context: session.context,
+            ...challengeOpts,
           });
 
           for (let i = 0; i < config.unlock.length; i += 1) {
@@ -126,6 +137,7 @@ export async function main(): Promise<void> {
                 logger,
                 humanizer,
                 dryRun: runtime.wxDryRun,
+                ...challengeOpts,
               });
               unlockedTotal += result.unlockedCount;
               if (result.status === "fully_owned" || result.status === "free") {
@@ -162,6 +174,8 @@ export async function main(): Promise<void> {
             logger,
             humanizer,
             dryRun: runtime.wxDryRun,
+            context: session.context,
+            ...challengeOpts,
           }).catch((error) => {
             session.markError();
             const message = error instanceof Error ? error : new Error(String(error));
@@ -204,6 +218,7 @@ export async function main(): Promise<void> {
                 endChapter: target.endChapter,
                 maxChapters: target.maxChapters ?? runtime.ebookMaxChaptersPerRun,
                 recycleEveryChapters: runtime.ebookRecycleEveryChapters,
+                manifestFlushEvery: runtime.ebookManifestFlushEvery,
                 chapterDelayMinMs:
                   target.chapterDelayMinMs ?? runtime.ebookChapterDelayMinMs,
                 chapterDelayMaxMs:
@@ -212,13 +227,7 @@ export async function main(): Promise<void> {
                 dryRun: runtime.wxDryRun,
                 logger,
                 humanizer,
-                diagnostics,
-                humanIntervention: session.humanIntervention,
-                saveCookiesFile: runtime.saveSessionCookies
-                  ? runtime.sessionCookiesFile
-                  : undefined,
-                cookieOwnerUid: runtime.cookieOwnerUid,
-                cookieOwnerGid: runtime.cookieOwnerGid,
+                ...challengeOpts,
                 onRecycleBrowser: async () => {
                   const recycled = await session.recycle();
                   await session.restoreSessionCookies();
@@ -226,6 +235,7 @@ export async function main(): Promise<void> {
                 },
               },
             );
+            chaptersScrapedTotal += scraped.scrapedCount;
 
             if (!runtime.wxDryRun) {
               const built = await compileBookBySlug(runtime.ebookDir, scraped.slug, {
@@ -280,6 +290,7 @@ export async function main(): Promise<void> {
       }
 
       const totalErrors = bookErrors.length + ebookErrors.length;
+      const durationMs = Date.now() - runStartedAt;
       logger.event({
         step: "RUN_COMPLETE",
         status: totalErrors > 0 ? "WARN" : "SUCCESS",
@@ -289,12 +300,31 @@ export async function main(): Promise<void> {
             ? `automate-wx run completed with ${totalErrors} error(s)`
             : "automate-wx run completed successfully",
         data: {
+          duration_ms: durationMs,
           unlocked_total: unlockedTotal,
+          chapters_scraped_total: chaptersScrapedTotal,
           epubs_built: epubsBuilt,
           book_errors: bookErrors,
           ebook_errors: ebookErrors,
         },
       });
+
+      if (runtime.runSummaryWebhookUrl) {
+        await sendRunSummaryWebhook(
+          runtime.runSummaryWebhookUrl,
+          {
+            version,
+            dryRun: runtime.wxDryRun,
+            durationMs,
+            unlockedTotal,
+            chaptersScrapedTotal,
+            epubsBuilt,
+            bookErrors,
+            ebookErrors,
+          },
+          logger,
+        );
+      }
 
       if (totalErrors > 0) {
         throw new Error(

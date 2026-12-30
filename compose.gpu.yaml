@@ -5,9 +5,8 @@ services:
     devices:
       - /dev/dri/renderD128:/dev/dri/renderD128
     group_add:
-      - "44"   # video
-      - "109"  # render (adjust per host)
-      - "104"
+      - "${VIDEO_GID:-44}"    # video
+      - "${RENDER_GID:-109}"  # render (override via host RENDER_GID if needed)
     environment:
       BROWSER_GPU_MODE: hardware
       BROWSER_ANGLE_BACKEND: "${BROWSER_ANGLE_BACKEND:-auto}"

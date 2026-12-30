@@ -9,6 +9,7 @@ RUN --mount=type=secret,id=npm_token,required=false \
       printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
     fi && \
     if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi && \
+    npm cache clean --force && \
     rm -f /root/.npmrc
 COPY tsconfig.json ./
 COPY src ./src
@@ -30,12 +31,16 @@ RUN --mount=type=secret,id=npm_token,required=false \
       printf "@rdartus:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n" "$(cat /run/secrets/npm_token)" > /root/.npmrc; \
     fi && \
     if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi && \
+    npm cache clean --force && \
     rm -f /root/.npmrc
 
-# App-specific dependency: pandoc is used for Pandoc EPUB3 generation (native fallback also available)
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends pandoc && \
-    rm -rf /var/lib/apt/lists/*
+# App-specific dependency: pandoc is optional (native EPUB3 fallback is built-in)
+ARG INSTALL_PANDOC=true
+RUN if [ "$INSTALL_PANDOC" = "true" ]; then \
+      apt-get update && \
+      apt-get install -y --no-install-recommends pandoc && \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
 
 COPY --from=builder /app/dist ./dist
 RUN mkdir -p /app/user_data /app/artifacts /app/ebooks /app/secrets

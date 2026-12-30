@@ -135,12 +135,26 @@ export function cleanThemesiaChapterTitle(
   };
 }
 
+function parseVolumeNumber(volume: string | undefined): number | undefined {
+  if (!volume) {
+    return undefined;
+  }
+  const match = /(\d+(?:\.\d+)?)/.exec(volume);
+  if (!match) {
+    return undefined;
+  }
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /**
  * Deduplicates chapters by URL and reorders them chronologically (ascending)
- * when the source DOM lists chapters newest-first (e.g. Ch. 3286 -> Ch. 1).
+ * when the source DOM lists chapters newest-first (e.g. Ch. 3286 -> Ch. 1, or
+ * Vol. 2 Ch. 10 -> Vol. 1 Ch. 1). Uses a single list reversal so Prologues,
+ * Interludes, and multi-volume chapter resets stay in exact narrative order.
  */
 export function orderChaptersChronologically<
-  T extends { url: string; chapterNumber?: number },
+  T extends { url: string; volume?: string; chapterNumber?: number },
 >(items: readonly T[]): T[] {
   const seen = new Set<string>();
   const unique: T[] = [];
@@ -154,15 +168,18 @@ export function orderChaptersChronologically<
 
   const numbered = unique.filter((item) => item.chapterNumber !== undefined);
   if (numbered.length >= 2) {
-    const first = numbered[0].chapterNumber!;
-    const last = numbered[numbered.length - 1].chapterNumber!;
-    if (first > last) {
-      return [...unique].sort((a, b) => {
-        if (a.chapterNumber !== undefined && b.chapterNumber !== undefined) {
-          return a.chapterNumber - b.chapterNumber;
-        }
-        return 0;
-      });
+    const first = numbered[0];
+    const last = numbered[numbered.length - 1];
+    const firstVol = parseVolumeNumber(first.volume);
+    const lastVol = parseVolumeNumber(last.volume);
+
+    const isDescending =
+      firstVol !== undefined && lastVol !== undefined && firstVol !== lastVol
+        ? firstVol > lastVol
+        : first.chapterNumber! > last.chapterNumber!;
+
+    if (isDescending) {
+      return [...unique].reverse();
     }
   }
   return unique;

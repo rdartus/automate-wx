@@ -95,4 +95,19 @@ describe("Themesia pure parsing helpers", () => {
       [1, 2, 3],
     );
   });
+
+  it("preserves prologues, interludes, and multi-volume numbering when reversing", () => {
+    const ordered = orderChaptersChronologically([
+      { url: "https://example.com/v2-c2", volume: "Vol. 2", chapterNumber: 2 },
+      { url: "https://example.com/v2-c1", volume: "Vol. 2", chapterNumber: 1 },
+      { url: "https://example.com/interlude", volume: "Vol. 1" },
+      { url: "https://example.com/v1-c2", volume: "Vol. 1", chapterNumber: 2 },
+      { url: "https://example.com/v1-c1", volume: "Vol. 1", chapterNumber: 1 },
+      { url: "https://example.com/prologue", volume: "Vol. 1" },
+    ]);
+    assert.deepEqual(
+      ordered.map((c) => c.url.split("/").pop()),
+      ["prologue", "v1-c1", "v1-c2", "interlude", "v2-c1", "v2-c2"],
+    );
+  });
 });

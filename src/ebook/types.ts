@@ -78,6 +78,7 @@ export interface EmbeddedAsset {
 export interface EpubChapterInput {
   index: number;
   title: string;
+  volume?: string;
   filename: string;
   absolutePath: string;
   markdown: string;
@@ -148,6 +149,7 @@ export interface ScrapeBookOptions {
   endChapter?: number;
   maxChapters?: number;
   recycleEveryChapters?: number;
+  manifestFlushEvery?: number;
   chapterDelayMinMs?: number;
   chapterDelayMaxMs?: number;
   includeImages?: boolean;
