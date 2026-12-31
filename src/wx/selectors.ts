@@ -15,6 +15,9 @@ export const WX_REWARD_SELECTORS = {
 
 export const WX_BOOK_SELECTORS = {
   statusTextsCss: "div span[role='status'] ~ span div[class*=text]",
+  statusQuotaCss: "div span[role='status']",
+  statusValueCss:
+    "[data-testid='status-text'], div span[role='status'] ~ span div[class*=text]",
   chaptersTab: [
     { role: "tab", name: "^chapters$" },
     { role: "tab", name: "chapters" },
@@ -57,10 +60,21 @@ export const WX_CHAPTER_SELECTORS = {
     { css: '[class*="chapter-title"]' },
   ] as SelectorChain,
   paywallIndicators: [
+    { testId: "lock-icon" },
+    { text: "Time Until Free Chapter" },
+    { text: "Commenting is disabled until the chapter is unlocked" },
     { text: "Unlock Chapter" },
     { text: "Subscribe to VIP" },
     { text: "Advance Chapters" },
     { text: "Buy with Karma" },
     { css: "div[title='wait']" },
+  ] as SelectorChain,
+  unavailableIndicators: [
+    { text: "Content not available" },
+    { text: "currently unavailable" },
+    { text: "This content is no longer available" },
+  ] as SelectorChain,
+  readFreeButton: [
+    { role: "button", name: "^read\\s+for\\s+free$" },
   ] as SelectorChain,
 } as const;

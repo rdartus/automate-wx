@@ -139,6 +139,202 @@ function startFixtureServer(state: {
       return;
     }
 
+    if (pathname === "/novel/real-free-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Real Free Novel",
+          `<main><h1>Real Free Novel</h1><div class="font-set-sb12 mb-[8px] flex min-h-[14px] justify-center"><div class="text-blue-600">Free for All Chapters</div></div></main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/standby-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Standby Novel",
+          `<main>
+            <h1>Standby Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="h-[12px]" role="timer">23:00:00</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="standby-panel">Chapters</button>
+              <div id="standby-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/standby-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                  <a href="/novel/standby-novel/chapter-2"><span>Chapter 2</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/waiting-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Waiting Novel",
+          `<main>
+            <h1>Waiting Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="h-[12px]" role="timer">06:09:17</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="waiting-panel">Chapters</button>
+              <div id="waiting-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/waiting-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                  <a href="/novel/waiting-novel/chapter-2"><span>Chapter 2</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/owned-with-free-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Owned With Free Novel",
+          `<main>
+            <h1>Owned With Free Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="text-blue-600">2 Free Chapters</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="owned-panel">Chapters</button>
+              <div id="owned-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/owned-with-free-novel/chapter-1"><span>Chapter 1: Intro</span></a>
+                  <a href="/novel/owned-with-free-novel/chapter-2"><span>Chapter 2: Free</span></a>
+                  <a href="/novel/owned-with-free-novel/chapter-3"><span>Chapter 3</span><span>Owned</span></a>
+                  <a href="/novel/owned-with-free-novel/chapter-4"><span>Chapter 4</span><span>Owned</span></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/delisted-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Delisted Novel",
+          `<main>
+            <h1>Delisted Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="text-blue-600">2 Free Chapters</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="delisted-panel">Chapters</button>
+              <div id="delisted-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/delisted-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+            <script>
+              window.__REACT_QUERY_STATE__ = {"queries":[{"queryKey":["novel","delisted-novel",null],"state":{"data":{"item":{"slug":"delisted-novel","series":{"isDelisted":true}}}}}]};
+            </script>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/unavailable-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Unavailable Novel",
+          `<main>
+            <h1>Unavailable Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="text-blue-600">2 Free Chapters</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="unavail-panel">Chapters</button>
+              <div id="unavail-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/unavailable-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                  <a href="/novel/unavailable-novel/chapter-2"><span>Chapter 2</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/read-free-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Read Free Novel",
+          `<main>
+            <h1>Read Free Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">1 Free Chapter Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="text-blue-600">1 Free Chapter</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="rf-panel">Chapters</button>
+              <div id="rf-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/read-free-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/paywall-novel") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Paywall Novel",
+          `<main>
+            <h1>Paywall Novel</h1>
+            <div class="flex h-[40px] items-center rounded-[12px]">
+              <span class="font-set-b13 grow text-blue-600" role="status">2 Free Chapters Every 23 Hrs</span>
+              <span class="flex w-84 flex-col"><div data-testid="status-text"><div class="text-blue-600">2 Free Chapters</div></div></span>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="pw-panel">Chapters</button>
+              <div id="pw-panel" role="tabpanel">
+                <div role="region">
+                  <a href="/novel/paywall-novel/chapter-1"><span>Chapter 1</span><div title="wait">Wait</div></a>
+                  <a href="/novel/paywall-novel/chapter-2"><span>Chapter 2</span><div title="wait">Wait</div></a>
+                </div>
+              </div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
     if (pathname === "/novel/demo-novel") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(
@@ -360,6 +556,53 @@ function startFixtureServer(state: {
     if (pathname.startsWith("/novel/") && pathname.includes("chapter-")) {
       state.openedChapters.push(pathname);
       state.chapterRequests[pathname] = (state.chapterRequests[pathname] ?? 0) + 1;
+
+      if (pathname === "/novel/unavailable-novel/chapter-1" || pathname === "/novel/unavailable-novel/chapter-2") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          wrap(
+            "Content not available",
+            `<main><h1>Content not available</h1><p>We apologize but the chapter you have reached is currently unavailable.</p></main>`,
+          ),
+        );
+        return;
+      }
+
+      if (pathname === "/novel/read-free-novel/chapter-1") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          wrap(
+            "Chapter 1",
+            `<main>
+              <h4><span data-testid="lock-icon">Locked</span><span data-testid="title">Chapter 1</span></h4>
+              <div id="gate">
+                <div>Time Until Free Chapter</div>
+                <button type="button" onclick="
+                  document.getElementById('gate').remove();
+                  document.querySelector('[data-testid=lock-icon]').remove();
+                  document.getElementById('unlocked-body').style.display='block';
+                ">READ FOR FREE</button>
+              </div>
+              <div id="unlocked-body" class="prose" style="display:none"><p>Full unlocked chapter content ready to read.</p></div>
+            </main>`,
+          ),
+        );
+        return;
+      }
+
+      if (pathname === "/novel/paywall-novel/chapter-1" || pathname === "/novel/paywall-novel/chapter-2") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          wrap(
+            "Chapter Locked",
+            `<main>
+              <h4><span data-testid="lock-icon">Locked</span><span data-testid="title">Chapter Locked</span></h4>
+              <div>Time Until Free Chapter</div>
+            </main>`,
+          ),
+        );
+        return;
+      }
 
       if (pathname === "/novel/scrape-novel/chapter-3") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -658,5 +901,72 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
       () => goBook(context, page, `${baseUrl}/novel/empty-chapters`, { logger }),
       /No chapters extracted/,
     );
+  });
+
+  it("handles real WX standBy, waitingCoupon, free-for-all, fully-owned-with-free, delisted, unavailable, read-free, and paywall flows", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
+    // 1. standBy (23:00:00) unlocks quota chapters
+    state.openedChapters = [];
+    const standByRes = await goBook(context, page, `${baseUrl}/novel/standby-novel`, { logger });
+    assert.equal(standByRes.status, "unlocked");
+    assert.equal(standByRes.unlockedCount, 2);
+    assert.deepEqual(state.openedChapters, [
+      "/novel/standby-novel/chapter-1",
+      "/novel/standby-novel/chapter-2",
+    ]);
+
+    // 2. waitingCoupon timer returns waiting_timer and opens 0 chapters
+    state.openedChapters = [];
+    const waitingRes = await goBook(context, page, `${baseUrl}/novel/waiting-novel`, { logger });
+    assert.equal(waitingRes.status, "waiting_timer");
+    assert.equal(waitingRes.timer, "06:09:17");
+    assert.equal(waitingRes.unlockedCount, 0);
+    assert.deepEqual(state.openedChapters, []);
+
+    // 3. Free for All Chapters without span[role=status] resolves quickly (< 3s)
+    const freeStart = Date.now();
+    const realFreeRes = await goBook(context, page, `${baseUrl}/novel/real-free-novel`, { logger });
+    const freeElapsedMs = Date.now() - freeStart;
+    assert.equal(realFreeRes.status, "free");
+    assert.ok(freeElapsedMs < 3_000, `real-free-novel took too long: ${freeElapsedMs}ms`);
+
+    // 4. Fully owned novel with free intro chapters returns fully_owned
+    state.openedChapters = [];
+    const ownedRes = await goBook(context, page, `${baseUrl}/novel/owned-with-free-novel`, { logger });
+    assert.equal(ownedRes.status, "fully_owned");
+    assert.equal(ownedRes.ownedCount, 2);
+    assert.equal(ownedRes.totalChapters, 4);
+    assert.equal(ownedRes.unlockedCount, 0);
+    assert.deepEqual(state.openedChapters, []);
+
+    // 5. Delisted novel skips immediately without opening chapters
+    state.openedChapters = [];
+    const delistedRes = await goBook(context, page, `${baseUrl}/novel/delisted-novel`, { logger });
+    assert.equal(delistedRes.status, "delisted");
+    assert.equal(delistedRes.unlockedCount, 0);
+    assert.deepEqual(state.openedChapters, []);
+
+    // 6. Unavailable chapter stops after chapter 1 and returns unavailable
+    state.openedChapters = [];
+    const unavailRes = await goBook(context, page, `${baseUrl}/novel/unavailable-novel`, { logger });
+    assert.equal(unavailRes.status, "unavailable");
+    assert.equal(unavailRes.unlockedCount, 0);
+    assert.deepEqual(state.openedChapters, ["/novel/unavailable-novel/chapter-1"]);
+
+    // 7. READ FOR FREE button unlocks chapter cleanly
+    state.openedChapters = [];
+    const readFreeRes = await goBook(context, page, `${baseUrl}/novel/read-free-novel`, { logger });
+    assert.equal(readFreeRes.status, "unlocked");
+    assert.equal(readFreeRes.unlockedCount, 1);
+    assert.deepEqual(state.openedChapters, ["/novel/read-free-novel/chapter-1"]);
+
+    // 8. Paywall-blocked chapter stops after chapter 1 and returns paywall_blocked
+    state.openedChapters = [];
+    const paywallRes = await goBook(context, page, `${baseUrl}/novel/paywall-novel`, { logger });
+    assert.equal(paywallRes.status, "paywall_blocked");
+    assert.equal(paywallRes.unlockedCount, 0);
+    assert.deepEqual(state.openedChapters, ["/novel/paywall-novel/chapter-1"]);
   });
 });

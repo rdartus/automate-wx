@@ -105,6 +105,18 @@ export class WxSiteAdapter implements SiteAdapter {
     await ensureWxLoggedIn(page, { logger: options.logger, throwOnFailure: true });
     await waitForDomStable(page, { logger: options.logger, settleDelay: 600 });
 
+    const unavailableCheck = await isAnyVisible(
+      page,
+      WX_CHAPTER_SELECTORS.unavailableIndicators,
+      300,
+    );
+    if (unavailableCheck.visible) {
+      return {
+        status: "locked",
+        reason: `Chapter unavailable (${unavailableCheck.selectorText})`,
+      };
+    }
+
     const contentMatch = await findFirstVisible(page, WX_CHAPTER_SELECTORS.content, {
       timeoutMs: 12_000,
     });

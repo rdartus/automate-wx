@@ -22,6 +22,8 @@ export interface BookStatusSummary {
   freeCount: number;
   timer?: string;
   isTimerBlocking: boolean;
+  accessReason?: "vip" | "champion";
+  isDelisted?: boolean;
 }
 
 export interface ChapterListItem {
@@ -85,7 +87,9 @@ export function parseBookStatusTexts(
   texts: readonly string[],
 ): BookStatusSummary {
   let isFreeForAll = false;
-  let freeCount = 0;
+  let accessReason: "vip" | "champion" | undefined;
+  let directFreeCount: number | undefined;
+  let quotaFreeCount: number | undefined;
   let timer: string | undefined;
 
   for (const raw of texts) {
@@ -99,9 +103,25 @@ export function parseBookStatusTexts(
       continue;
     }
 
+    if (/^vip access$/i.test(text)) {
+      accessReason = "vip";
+      continue;
+    }
+
+    if (/^subscribing$/i.test(text)) {
+      accessReason = "champion";
+      continue;
+    }
+
+    const quotaMatch = text.match(/^(\d+)\s+free chapters?\s+every\b/i);
+    if (quotaMatch) {
+      quotaFreeCount = Number(quotaMatch[1]);
+      continue;
+    }
+
     const freeMatch = text.match(/^(\d+)\s+free chapters?$/i);
     if (freeMatch) {
-      freeCount = Number(freeMatch[1]);
+      directFreeCount = Number(freeMatch[1]);
       continue;
     }
 
@@ -110,12 +130,193 @@ export function parseBookStatusTexts(
     }
   }
 
+  const isTimerBlocking =
+    !isFreeForAll &&
+    !accessReason &&
+    Boolean(timer && !READY_TIMERS.has(timer));
+
+  let freeCount = 0;
+  if (!isFreeForAll && !accessReason) {
+    if (directFreeCount !== undefined) {
+      freeCount = directFreeCount;
+    } else if (
+      quotaFreeCount !== undefined &&
+      timer !== undefined &&
+      READY_TIMERS.has(timer)
+    ) {
+      freeCount = quotaFreeCount;
+    }
+  }
+
   return {
     isFreeForAll,
     freeCount,
     ...(timer !== undefined ? { timer } : {}),
-    isTimerBlocking: Boolean(timer && !READY_TIMERS.has(timer)),
+    isTimerBlocking,
+    ...(accessReason ? { accessReason } : {}),
   };
+}
+
+async function collectBookStatusTexts(page: Page): Promise<string[]> {
+  const rawTexts: string[] = [];
+
+  const quotaLocator = page.locator(WX_BOOK_SELECTORS.statusQuotaCss);
+  const quotaCount = await quotaLocator.count().catch(() => 0);
+  for (let i = 0; i < quotaCount; i += 1) {
+    const text = (await quotaLocator.nth(i).textContent().catch(() => null))?.trim() ?? "";
+    if (text) {
+      rawTexts.push(text);
+    }
+  }
+
+  const statusTextLocator = page.locator("[data-testid='status-text']");
+  const statusTextCount = await statusTextLocator.count().catch(() => 0);
+  if (statusTextCount > 0) {
+    for (let i = 0; i < statusTextCount; i += 1) {
+      const text =
+        (await statusTextLocator.nth(i).textContent().catch(() => null))?.trim() ?? "";
+      if (text) {
+        rawTexts.push(text);
+      }
+    }
+  } else {
+    const legacyLocator = page.locator(WX_BOOK_SELECTORS.statusTextsCss);
+    const legacyCount = await legacyLocator.count().catch(() => 0);
+    for (let i = 0; i < legacyCount; i += 1) {
+      const text =
+        (await legacyLocator.nth(i).textContent().catch(() => null))?.trim() ?? "";
+      if (text) {
+        rawTexts.push(text);
+      }
+    }
+  }
+
+  const hasFreeForAll = await page
+    .evaluate(() => {
+      const all = Array.from(document.querySelectorAll("div, span, p"));
+      return all.some(
+        (el) =>
+          el.children.length === 0 &&
+          /^free for all chapters$/i.test((el.textContent || "").trim()),
+      );
+    })
+    .catch(() => false);
+  if (hasFreeForAll && !rawTexts.some((t) => /^free for all chapters$/i.test(t))) {
+    rawTexts.push("Free for all chapters");
+  }
+
+  return rawTexts;
+}
+
+function extractJsonObjectAfter(source: string, startIndex: number): unknown {
+  const openIdx = source.indexOf("{", startIndex);
+  if (openIdx === -1) {
+    return undefined;
+  }
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return JSON.parse(source.slice(openIdx, i + 1));
+      }
+    }
+  }
+  return undefined;
+}
+
+async function detectNovelDelisted(page: Page): Promise<boolean> {
+  let currentSlug: string | undefined;
+  try {
+    currentSlug = extractBookSlug(page.url());
+  } catch {
+    currentSlug = undefined;
+  }
+
+  // Read the dehydrated <script> text from the DOM instead of window.__REACT_QUERY_STATE__
+  // because Patchright evaluates page.evaluate() in an isolated world where page globals
+  // are not visible.
+  const scripts = await page
+    .evaluate(() =>
+      Array.from(document.querySelectorAll("script"))
+        .map((s) => s.textContent || "")
+        .filter((t) => t.includes("__REACT_QUERY_STATE__")),
+    )
+    .catch(() => [] as string[]);
+
+  for (const script of scripts) {
+    const markerIdx = script.indexOf("__REACT_QUERY_STATE__");
+    if (markerIdx === -1) {
+      continue;
+    }
+    const eqIdx = script.indexOf("=", markerIdx);
+    if (eqIdx === -1) {
+      continue;
+    }
+    let parsed: {
+      queries?: Array<{
+        queryKey?: unknown[];
+        state?: {
+          data?: {
+            item?: {
+              slug?: string;
+              series?: { isDelisted?: boolean };
+            };
+          };
+        };
+      }>;
+    };
+    try {
+      const extracted = extractJsonObjectAfter(script, eqIdx);
+      if (!extracted || typeof extracted !== "object") {
+        continue;
+      }
+      parsed = extracted as typeof parsed;
+    } catch {
+      continue;
+    }
+
+    const queries = parsed.queries;
+    if (!Array.isArray(queries)) {
+      continue;
+    }
+    const delisted = queries.some((q) => {
+      const qk = q?.queryKey;
+      if (!Array.isArray(qk) || qk[0] !== "novel") {
+        return false;
+      }
+      const item = q?.state?.data?.item;
+      if (!item) {
+        return false;
+      }
+      if (currentSlug && qk[1] !== currentSlug && item.slug !== currentSlug) {
+        return false;
+      }
+      return Boolean(item.series?.isDelisted);
+    });
+    if (delisted) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -125,27 +326,53 @@ export async function readBookStatus(
   page: Page,
   logger?: StructuredLogger,
 ): Promise<BookStatusSummary> {
-  const statusTexts = page.locator(WX_BOOK_SELECTORS.statusTextsCss);
-  let count = 0;
+  const isDelisted = await detectNovelDelisted(page);
+  const readyLocator = page
+    .locator(
+      `${WX_BOOK_SELECTORS.statusQuotaCss}, ${WX_BOOK_SELECTORS.statusValueCss}`,
+    )
+    .or(page.getByText(/^free for all chapters$/i))
+    .first();
+
   try {
-    await statusTexts.first().waitFor({ state: "attached", timeout: 10_000 });
-    count = await statusTexts.count();
+    await readyLocator.waitFor({ state: "attached", timeout: 10_000 });
   } catch {
     logger?.debug("BOOK_STATUS_EMPTY", "No free-chapter status badge found", {
       url: page.url(),
     });
-    return { isFreeForAll: false, freeCount: 0, isTimerBlocking: false };
+    return {
+      isFreeForAll: false,
+      freeCount: 0,
+      isTimerBlocking: false,
+      ...(isDelisted ? { isDelisted: true } : {}),
+    };
   }
 
-  const rawTexts: string[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const text = (await statusTexts.nth(i).textContent())?.trim() ?? "";
-    if (text) {
-      rawTexts.push(text);
-    }
+  let parsed = parseBookStatusTexts(await collectBookStatusTexts(page));
+
+  // On WX, SSR initially renders 23:00:00 inside [data-testid="status-text"]
+  // before client-side getNovel(slug, userId) resolves with the real user WTU state.
+  if (
+    parsed.timer === TIMER_READY &&
+    (await page.locator("[data-testid='status-text']").count().catch(() => 0)) > 0
+  ) {
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector("[data-testid='status-text']");
+          return Boolean(el && (el.textContent || "").trim() !== "23:00:00");
+        },
+        undefined,
+        { timeout: 1_200 },
+      )
+      .catch(() => undefined);
+    parsed = parseBookStatusTexts(await collectBookStatusTexts(page));
   }
 
-  return parseBookStatusTexts(rawTexts);
+  return {
+    ...parsed,
+    ...(isDelisted ? { isDelisted: true } : {}),
+  };
 }
 
 /**

@@ -71,6 +71,55 @@ describe("bookPage pure helpers", () => {
       timer: "14:22:05",
       isTimerBlocking: true,
     });
+    assert.deepEqual(
+      parseBookStatusTexts(["2 Free Chapters Every 23 Hrs", "23:00:00"]),
+      {
+        isFreeForAll: false,
+        freeCount: 2,
+        timer: "23:00:00",
+        isTimerBlocking: false,
+      },
+    );
+    assert.deepEqual(
+      parseBookStatusTexts(["2 Free Chapters Every 23 Hrs", "1 Free Chapter"]),
+      {
+        isFreeForAll: false,
+        freeCount: 1,
+        isTimerBlocking: false,
+      },
+    );
+    assert.deepEqual(
+      parseBookStatusTexts(["2 Free Chapters Every 23 Hrs", "06:09:17"]),
+      {
+        isFreeForAll: false,
+        freeCount: 0,
+        timer: "06:09:17",
+        isTimerBlocking: true,
+      },
+    );
+    assert.deepEqual(
+      parseBookStatusTexts(["2 Free Chapters Every 23 Hrs", "VIP Access"]),
+      {
+        isFreeForAll: false,
+        freeCount: 0,
+        isTimerBlocking: false,
+        accessReason: "vip",
+      },
+    );
+    assert.deepEqual(
+      parseBookStatusTexts(["2 Free Chapters Every 23 Hrs", "Subscribing"]),
+      {
+        isFreeForAll: false,
+        freeCount: 0,
+        isTimerBlocking: false,
+        accessReason: "champion",
+      },
+    );
+    assert.deepEqual(parseBookStatusTexts(["2 Free Chapters Every 23 Hrs"]), {
+      isFreeForAll: false,
+      freeCount: 0,
+      isTimerBlocking: false,
+    });
     assert.equal(parseRetryAfterMs("5"), 5_000);
     assert.equal(parseRetryAfterMs("999", 10_000), 10_000);
     assert.equal(parseRetryAfterMs(undefined), undefined);
