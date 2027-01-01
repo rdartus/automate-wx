@@ -37,7 +37,7 @@ const DEFAULT_MIN_CONTENT_LENGTH = 80;
 const DEFAULT_MANIFEST_FLUSH_EVERY = 10;
 const MAX_RETRY_AFTER_MS = 60_000;
 const NON_RETRYABLE_STATUSES = new Set([404, 410]);
-const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
+const TRANSIENT_STATUSES = new Set([429, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 const WX_FALLBACK_ADAPTER = new WxSiteAdapter();
 
@@ -65,6 +65,92 @@ export class HttpStatusError extends Error {
     }
   }
 }
+
+
+
+/**
+ * Détecte et clique sur la checkbox Cloudflare Turnstile si elle est présente.
+ * Gère aussi le cas du challenge "invisible" qui se résout tout seul.
+ */
+export async function resolveCloudflareTurnstile(
+  page: Page,
+  options?: { humanizer?: any; logger?: any }
+): Promise<boolean> {
+  const { humanizer, logger } = options || {};
+
+  try {
+    // 1. On cible l'iframe de Cloudflare (timeout court : si pas là après 4s, c'est qu'il n'y a pas de challenge visible)
+    const cfFrame = page.frameLocator('iframe[src*="challenges.cloudflare.com"]');
+    
+    // 2. On cherche la checkbox à l'intérieur de l'iframe
+    const checkbox = cfFrame.locator('input[type="checkbox"]').first();
+
+    // On attend qu'elle soit visible (max 4 secondes). Si ça throw, c'est un challenge invisible ou pas de challenge.
+    await checkbox.waitFor({ state: 'visible', timeout: 4000 });
+    
+    logger?.info("CF_TURNSTILE_DETECTED", "Challenge Turnstile visible détecté. Tentative de résolution...");
+
+    // 3. Simulation humaine avant le clic
+    if (humanizer && typeof humanizer.delay === 'function') {
+      await humanizer.delay(800, 1500); // Délai de réaction humain
+    } else {
+      await page.waitForTimeout(800 + Math.random() * 700);
+    }
+
+    // 4. Récupérer les coordonnées pour un mouvement de souris naturel (pas un téléportation instantanée)
+    const box = await checkbox.boundingBox();
+    if (box) {
+      // On bouge la souris vers le centre de la checkbox en plusieurs étapes (steps)
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 15 });
+      
+      if (humanizer && typeof humanizer.delay === 'function') {
+        await humanizer.delay(300, 600); // Micro-pause avant le clic
+      } else {
+        await page.waitForTimeout(300 + Math.random() * 300);
+      }
+
+      // 5. Le clic réel
+      await checkbox.click();
+      logger?.info("CF_TURNSTILE_CLICKED", "Checkbox Turnstile cliquée.");
+    } else {
+      // Fallback si boundingBox échoue (rare)
+      await checkbox.click();
+    }
+
+    // 6. Attendre la résolution du challenge
+    // Soit l'iframe disparaît, soit un élément de succès apparaît
+    await Promise.race([
+      // Attendre que l'iframe disparaisse du DOM
+      page.waitForFunction(() => {
+        return !document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+      }, { timeout: 10000 }),
+      
+      // OU attendre que le cookie cf_clearance soit défini (signe de réussite)
+      page.waitForFunction(() => {
+        return document.cookie.includes("cf_clearance=");
+      }, { timeout: 10000 })
+    ]);
+
+    logger?.info("CF_TURNSTILE_RESOLVED", "Challenge Turnstile résolu avec succès !");
+    return true;
+
+  } catch (error: any) {
+    // Si c'est une erreur de timeout sur le waitFor, c'est probablement un challenge "invisible" 
+    // qui s'est résolu tout seul, ou il n'y en a pas. Ce n'est pas une erreur fatale.
+    if (error.message.includes('Timeout')) {
+      logger?.info("CF_TURNSTILE_INVISIBLE", "Aucun challenge visible trouvé (ou challenge invisible déjà résolu).");
+      return true; 
+    }
+    
+    // Si c'est une autre erreur (ex: element intercepté), on lève une alerte pour intervention humaine
+    logger?.error("CF_TURNSTILE_FAILED", "Échec de la résolution automatique du Turnstile.", { error: error.message });
+    throw new HumanInterventionRequiredError(
+      "Échec du clic sur le challenge Cloudflare Turnstile. Intervention humaine requise.",
+      error,
+    );
+  }
+}
+
 
 /**
  * Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into ms,
@@ -243,18 +329,72 @@ export async function scrapeBookToMarkdown(
 
   let activeContext = context;
 
-  const bookResponse = await page.goto(bookUrl, { waitUntil: "domcontentloaded" });
-  // Always check Cloudflare/human challenge BEFORE rejecting HTTP 403/503 status codes.
-  await guardAgainstHumanChallenge(page, activeContext, {
-    logger,
-    diagnostics,
-    humanIntervention,
-    saveCookiesFile,
-    cookieOwnerUid,
-    cookieOwnerGid,
-    storeId: adapter.id,
-  });
-  assertOkOrThrowHttpStatus(bookResponse, bookUrl);
+  await retryWithBackoff(
+    async () => {
+      const bookResponse = await page.goto(bookUrl, { waitUntil: "domcontentloaded" });
+      // Always check Cloudflare/human challenge BEFORE rejecting HTTP 403/503 status codes.
+
+      // 2. NOUVEAU : Tenter de résoudre le challenge Turnstile AVANT toute autre vérification
+      await resolveCloudflareTurnstile(page, { logger, humanizer });
+
+      const challengeResolved = await guardAgainstHumanChallenge(page, activeContext, {
+        logger,
+        diagnostics,
+        humanIntervention,
+        saveCookiesFile,
+        cookieOwnerUid,
+        cookieOwnerGid,
+        storeId: adapter.id,
+      });
+      if (!challengeResolved) {
+        try {
+          assertOkOrThrowHttpStatus(bookResponse, bookUrl);
+        } catch (httpErr) {
+          if (
+            httpErr instanceof HttpStatusError &&
+            httpErr.retryable &&
+            httpErr.retryAfterMs &&
+            httpErr.retryAfterMs > 0
+          ) {
+            logger?.warn(
+              "EBOOK_HTTP_RETRY_AFTER",
+              `Honoring Retry-After (${httpErr.retryAfterMs}ms) on HTTP ${httpErr.status}`,
+              { url: bookUrl },
+            );
+            await sleep(httpErr.retryAfterMs);
+          }
+          throw httpErr;
+        }
+      }
+    },
+    {
+      maxAttempts: 3,
+      baseDelayMs: adapter.capabilities.conservativePacing ? 1_500 : 600,
+      maxDelayMs: adapter.capabilities.conservativePacing ? 8_000 : 5_000,
+      shouldRetry: (err) => {
+        if (
+          err instanceof WxSessionError ||
+          err instanceof HumanInterventionRequiredError
+        ) {
+          return false;
+        }
+        if (err instanceof HttpStatusError && !err.retryable) {
+          return false;
+        }
+        return true;
+      },
+      onRetry: (err, attempt, delayMs) => {
+        logger?.warn(
+          "EBOOK_BOOK_RETRY",
+          `Retrying book page "${slug}" (attempt ${attempt}, wait ${delayMs}ms)`,
+          {
+            url: bookUrl,
+            data: { error: err instanceof Error ? err.message : String(err) },
+          },
+        );
+      },
+    },
+  );
   await adapter.ensureReady?.(page, { logger, humanizer, customSelectors });
   await waitForDomStable(page, { logger });
 
@@ -423,8 +563,10 @@ export async function scrapeBookToMarkdown(
           async () => {
             const tab = await ensureChapterPage();
             const response = await tab.goto(ch.url, { waitUntil: "domcontentloaded" });
+
+            await resolveCloudflareTurnstile(tab, { logger, humanizer });
             // Always check Cloudflare/human challenge BEFORE rejecting HTTP 403/503 status codes.
-            await guardAgainstHumanChallenge(tab, activeContext, {
+            const challengeResolved = await guardAgainstHumanChallenge(tab, activeContext, {
               logger,
               diagnostics,
               humanIntervention,
@@ -433,23 +575,25 @@ export async function scrapeBookToMarkdown(
               cookieOwnerGid,
               storeId: adapter.id,
             });
-            try {
-              assertOkOrThrowHttpStatus(response, ch.url);
-            } catch (httpErr) {
-              if (
-                httpErr instanceof HttpStatusError &&
-                httpErr.retryable &&
-                httpErr.retryAfterMs &&
-                httpErr.retryAfterMs > 0
-              ) {
-                logger?.warn(
-                  "EBOOK_HTTP_RETRY_AFTER",
-                  `Honoring Retry-After (${httpErr.retryAfterMs}ms) on HTTP ${httpErr.status}`,
-                  { url: ch.url },
-                );
-                await sleep(httpErr.retryAfterMs);
+            if (!challengeResolved) {
+              try {
+                assertOkOrThrowHttpStatus(response, ch.url);
+              } catch (httpErr) {
+                if (
+                  httpErr instanceof HttpStatusError &&
+                  httpErr.retryable &&
+                  httpErr.retryAfterMs &&
+                  httpErr.retryAfterMs > 0
+                ) {
+                  logger?.warn(
+                    "EBOOK_HTTP_RETRY_AFTER",
+                    `Honoring Retry-After (${httpErr.retryAfterMs}ms) on HTTP ${httpErr.status}`,
+                    { url: ch.url },
+                  );
+                  await sleep(httpErr.retryAfterMs);
+                }
+                throw httpErr;
               }
-              throw httpErr;
             }
             return adapter.extractChapterContent(tab, ch.url, {
               chapterId,

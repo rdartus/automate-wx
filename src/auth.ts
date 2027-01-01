@@ -35,10 +35,10 @@ export async function guardAgainstHumanChallenge(
   page: Page,
   context: BrowserContext,
   options: GuardHumanChallengeOptions,
-): Promise<void> {
+): Promise<boolean> {
   const check = await detectHumanIntervention(page, undefined, 800);
   if (!check.needed) {
-    return;
+    return false;
   }
 
   if (!options.logger) {
@@ -72,6 +72,8 @@ export async function guardAgainstHumanChallenge(
       },
     }).catch(() => undefined);
   }
+
+  return true;
 }
 
 export const WX_AUTH_SELECTORS: AuthSelectors = {

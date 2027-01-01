@@ -85,6 +85,7 @@ export async function main(): Promise<void> {
       const bookErrors: Array<{ url: string; message: string }> = [];
       const completedDuringRun = new Set<string>();
       let unlockedTotal = 0;
+      let rewardsClaimedTotal = 0;
       let chaptersScrapedTotal = 0;
 
       const challengeOpts = {
@@ -117,13 +118,14 @@ export async function main(): Promise<void> {
           logger.info("CHECKOUT_START", "Running initial rewards checkout", {
             url: wxSiteUrl,
           });
-          await checkout(session.page, wxSiteUrl, {
+          const initialCheckout = await checkout(session.page, wxSiteUrl, {
             logger,
             humanizer,
             dryRun: runtime.wxDryRun,
             context: session.context,
             ...challengeOpts,
           });
+          rewardsClaimedTotal += initialCheckout.claimedCount;
 
           for (let i = 0; i < config.unlock.length; i += 1) {
             const book = config.unlock[i];
@@ -170,7 +172,7 @@ export async function main(): Promise<void> {
           logger.info("CHECKOUT_FINAL", "Running final rewards checkout", {
             url: wxSiteUrl,
           });
-          await checkout(session.page, wxSiteUrl, {
+          const finalCheckout = await checkout(session.page, wxSiteUrl, {
             logger,
             humanizer,
             dryRun: runtime.wxDryRun,
@@ -181,7 +183,11 @@ export async function main(): Promise<void> {
             const message = error instanceof Error ? error : new Error(String(error));
             bookErrors.push({ url: wxSiteUrl, message: `final checkout: ${message.message}` });
             logger.error("CHECKOUT_FINAL_ERROR", message.message, { url: session.page.url() });
+            return null;
           });
+          if (finalCheckout) {
+            rewardsClaimedTotal += finalCheckout.claimedCount;
+          }
         }
       }
 
@@ -302,6 +308,7 @@ export async function main(): Promise<void> {
         data: {
           duration_ms: durationMs,
           unlocked_total: unlockedTotal,
+          rewards_claimed_total: rewardsClaimedTotal,
           chapters_scraped_total: chaptersScrapedTotal,
           epubs_built: epubsBuilt,
           book_errors: bookErrors,

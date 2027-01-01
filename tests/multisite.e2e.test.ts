@@ -26,6 +26,7 @@ function startMultiSiteFixtureServer(): Promise<{ server: Server; baseUrl: strin
     "base64",
   );
 
+  let flaky522Hits = 0;
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
 
@@ -147,6 +148,67 @@ function startMultiSiteFixtureServer(): Promise<{ server: Server; baseUrl: strin
         <body>
           <div id="challenge-stage">
             <div class="cf-turnstile"></div>
+            <p>Checking your browser before accessing the site.</p>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    // 4. Transient HTTP 522 on bookUrl that recovers on retry
+    if (pathname === "/flaky-522/novel/shadow-slave/") {
+      flaky522Hits += 1;
+      if (flaky522Hits === 1) {
+        res.writeHead(522, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<html><head><title>Connection timed out</title></head><body>522</body></html>");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en-US">
+        <head><title>Shadow Slave</title></head>
+        <body>
+          <h1 class="entry-title">Shadow Slave</h1>
+          <div class="eplister">
+            <ul>
+              <li><a href="/shadow-slave-chapter-1/"><div class="epl-num">Vol. 1 Ch. 1</div><div class="epl-title">Nightmare Begins</div></a></li>
+            </ul>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    // 5. Chapter returning 403 interstitial that transitions to 200 content after simulated human clearance
+    if (pathname === "/cf-resolved/novel/demo/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en-US">
+        <head><title>CF Demo</title></head>
+        <body>
+          <h1 class="entry-title">CF Demo</h1>
+          <div class="eplister">
+            <ul>
+              <li><a href="/cf-resolved/chapter-1/"><div class="epl-num">Vol. 1 Ch. 1</div><div class="epl-title">Nightmare Begins</div></a></li>
+            </ul>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    if (pathname === "/cf-resolved/chapter-1/") {
+      res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html>
+        <head>
+          <title>Just a moment...</title>
+          <script>
+            setTimeout(() => { window.location.href = "/shadow-slave-chapter-1/"; }, 400);
+          </script>
+        </head>
+        <body>
+          <div id="challenge-stage">
             <p>Checking your browser before accessing the site.</p>
           </div>
         </body>
@@ -309,5 +371,48 @@ describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
         }),
       (err: unknown) => err instanceof HumanInterventionRequiredError,
     );
+  });
+
+  it("retries transient HTTP 522 on bookUrl and survives resolved 403 challenge interstitials", async () => {
+    const runId = createRunId();
+    const artifactsDir = path.join(tmpDir, "artifacts");
+    const logger = new StructuredLogger({
+      runId,
+      artifactsDir,
+      logLevel: "info",
+      writeToFile: false,
+      stdout: () => undefined,
+    });
+    const diagnostics = new DiagnosticsCollector(artifactsDir, runId, logger);
+    const { context, page } = await browserManager.launch();
+    const ebooksDir = path.join(tmpDir, "ebooks");
+
+    const retried522 = await scrapeBookToMarkdown(page, context, {
+      bookUrl: `${baseUrl}/flaky-522/novel/shadow-slave/`,
+      slugOverride: "shadow-slave-522",
+      ebooksDir,
+      adapter: "themesia",
+      chapterDelayMinMs: 0,
+      chapterDelayMaxMs: 0,
+      logger,
+      diagnostics,
+      humanIntervention: { enabled: false, timeoutMs: 0 },
+    });
+    assert.equal(retried522.scrapedCount, 1);
+    assert.equal(retried522.errorCount, 0);
+
+    const resolved403 = await scrapeBookToMarkdown(page, context, {
+      bookUrl: `${baseUrl}/cf-resolved/novel/demo/`,
+      slugOverride: "cf-resolved-demo",
+      ebooksDir,
+      adapter: "themesia",
+      chapterDelayMinMs: 0,
+      chapterDelayMaxMs: 0,
+      logger,
+      diagnostics,
+      humanIntervention: { enabled: true, timeoutMs: 15_000 },
+    });
+    assert.equal(resolved403.scrapedCount, 1);
+    assert.equal(resolved403.errorCount, 0);
   });
 });

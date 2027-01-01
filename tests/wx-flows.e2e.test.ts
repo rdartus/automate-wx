@@ -27,11 +27,26 @@ const TEST_USER = "wx_tester";
 const TEST_PASS = "wx_secret_pass_123!";
 const SESSION_COOKIE = "wx_session=authenticated_ok";
 
+interface FixtureMission {
+  id: number;
+  label: string;
+  progress: number;
+  required: number;
+  redeemed: boolean;
+  failOnRedeem?: boolean;
+}
+
 function startFixtureServer(state: {
   checkedIn: boolean;
   rewardsRemaining: number;
   openedChapters: string[];
   chapterRequests: Record<string, number>;
+  rewardsMode?: "legacy" | "wx";
+  wxMissions?: FixtureMission[];
+  wxMissionClicks?: number[];
+  wxAccordionClicks?: number;
+  streaksDialogOpen?: boolean;
+  streaksOtherBtnClicks?: number;
 }): Promise<{ server: Server; baseUrl: string }> {
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -75,6 +90,50 @@ function startFixtureServer(state: {
       return;
     }
 
+    if (req.method === "POST" && pathname === "/api/streaks-dismiss") {
+      state.streaksDialogOpen = false;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/streaks-other") {
+      state.streaksOtherBtnClicks = (state.streaksOtherBtnClicks ?? 0) + 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/wx-accordion-click") {
+      state.wxAccordionClicks = (state.wxAccordionClicks ?? 0) + 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/wx-redeem") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as { id?: number };
+        const missionId = Number(parsed.id);
+        state.wxMissionClicks = state.wxMissionClicks ?? [];
+        state.wxMissionClicks.push(missionId);
+        const mission = state.wxMissions?.find((m) => m.id === missionId);
+        if (!mission || mission.failOnRedeem || mission.redeemed || mission.progress !== mission.required) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ completed: false }));
+          return;
+        }
+        mission.redeemed = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ completed: true }));
+      });
+      return;
+    }
+
     if (pathname === "/images/covers/scrape-novel.png" || pathname === "/images/covers/demo-novel.png") {
       const png = Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -114,7 +173,87 @@ function startFixtureServer(state: {
       return;
     }
 
+    if (pathname === "/streaks-checkin") {
+      const dialog = state.streaksDialogOpen
+        ? `<div role="dialog" class="streaks-dialog" style="position:fixed;inset:20%;background:#111;color:#fff;padding:16px">
+             <p>Daily rewards</p>
+             <button type="button" class="streaks-action-button" onclick="fetch('/api/streaks-dismiss',{method:'POST'}).then(()=>this.closest('.streaks-dialog').remove())">Continue Reading</button>
+           </div>`
+        : "";
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Home",
+          `<main><h1>Home</h1><button type="button" onclick="fetch('/api/streaks-other',{method:'POST'})">CONTINUE READING</button>${dialog}</main>`,
+        ),
+      );
+      return;
+    }
+
     if (pathname === "/manage/subscriptions/daily-rewards") {
+      if (state.rewardsMode === "wx") {
+        const missionsJson = JSON.stringify(state.wxMissions ?? []);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          wrap(
+            "Daily Rewards",
+            `<main id="app">
+              <div class="MuiContainer-root MuiContainer-maxWidthLg grid">
+                <div class="user-surface">
+                  <div id="loading-container-replacement" data-djac-page="subscriptions_page"></div>
+                </div>
+              </div>
+            </main>
+            <div id="toast-area"></div>
+            <script>
+              const missions = ${missionsJson};
+              setTimeout(() => {
+                const surface = document.querySelector(".user-surface");
+                surface.innerHTML = '<div class="user-manage-tabs w-full"><div class="MuiBox-root"><div><div>Mission rewards</div></div><div id="missions-container"><div class="flex justify-center py-4"><span class="MuiCircularProgress-root" role="progressbar" style="display:inline-block;width:32px;height:32px"></span></div></div></div><div role="button" class="MuiAccordionSummary-root" onclick="fetch(\\'/api/wx-accordion-click\\',{method:\\'POST\\'})"><h4>Cultivation Keys Redeemed</h4></div></div>';
+                setTimeout(() => {
+                  const container = document.getElementById("missions-container");
+                  container.innerHTML = missions.map((m) => {
+                    const disabled = m.redeemed || m.progress !== m.required ? "disabled" : "";
+                    const label = m.redeemed ? "REDEEMED" : "REDEEM";
+                    return '<div class="m-8 flex items-center" data-mission-id="' + m.id + '">' +
+                      '<div><span>' + m.label + '</span></div>' +
+                      '<div>' +
+                        '<button type="button" ' + disabled + ' data-btn-id="' + m.id + '"><div class="relative"><div>' + label + '</div></div></button>' +
+                        '<div class="mt-10"><span class="MuiLinearProgress-root" role="progressbar" style="display:block;height:8px;width:100px"></span><span>' + m.progress + '/' + m.required + '</span></div>' +
+                      '</div>' +
+                    '</div>';
+                  }).join("");
+                  for (const btn of container.querySelectorAll("button[data-btn-id]")) {
+                    btn.addEventListener("click", () => {
+                      const id = Number(btn.getAttribute("data-btn-id"));
+                      btn.disabled = true;
+                      setTimeout(async () => {
+                        const res = await fetch("/api/wx-redeem", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ id }),
+                        });
+                        const data = await res.json();
+                        if (data.completed) {
+                          btn.querySelector("div > div").textContent = "REDEEMED";
+                        } else {
+                          btn.disabled = false;
+                          const alert = document.createElement("div");
+                          alert.setAttribute("role", "alert");
+                          alert.textContent = "Failed to complete mission";
+                          document.getElementById("toast-area").appendChild(alert);
+                        }
+                      }, 150);
+                    });
+                  }
+                }, 200);
+              }, 200);
+            </script>`,
+          ),
+        );
+        return;
+      }
+
       const buttons = Array.from({ length: state.rewardsRemaining }, (_, i) =>
         `<button type="button" onclick="fetch('/api/claim-reward',{method:'POST'}).then(()=>this.disabled=true)">Claim #${i + 1}</button>`,
       ).join("");
@@ -654,6 +793,12 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     rewardsRemaining: 3,
     openedChapters: [] as string[],
     chapterRequests: {} as Record<string, number>,
+    rewardsMode: "legacy" as "legacy" | "wx",
+    wxMissions: [] as FixtureMission[],
+    wxMissionClicks: [] as number[],
+    wxAccordionClicks: 0,
+    streaksDialogOpen: false,
+    streaksOtherBtnClicks: 0,
   };
   let server: Server;
   let baseUrl: string;
@@ -968,5 +1113,71 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.equal(paywallRes.status, "paywall_blocked");
     assert.equal(paywallRes.unlockedCount, 0);
     assert.deepEqual(state.openedChapters, ["/novel/paywall-novel/chapter-1"]);
+  });
+
+  it("handles real WX streaks dialog check-in without clicking non-dialog CONTINUE READING buttons", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
+    state.streaksDialogOpen = true;
+    state.streaksOtherBtnClicks = 0;
+
+    const first = await checkin(page, `${baseUrl}/streaks-checkin`, { logger, context });
+    assert.equal(first.checkedIn, true);
+    assert.equal(first.alreadyDone, false);
+    assert.equal(state.streaksDialogOpen, false);
+    assert.equal(state.streaksOtherBtnClicks, 0);
+
+    const second = await checkin(page, `${baseUrl}/streaks-checkin`, { logger, context });
+    assert.equal(second.checkedIn, false);
+    assert.equal(second.alreadyDone, true);
+    assert.equal(state.streaksOtherBtnClicks, 0);
+  });
+
+  it("waits for lazy WX daily-rewards loading, redeems only enabled REDEEM buttons, and skips failed/accordion items", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+
+    state.rewardsMode = "wx";
+    state.wxAccordionClicks = 0;
+    state.wxMissionClicks = [];
+    state.wxMissions = [
+      { id: 1, label: "Read 3 chapters", progress: 0, required: 3, redeemed: false },
+      { id: 2, label: "Read 1 chapter", progress: 1, required: 1, redeemed: false },
+      { id: 3, label: "Comment 3 times", progress: 3, required: 3, redeemed: false, failOnRedeem: true },
+      { id: 4, label: "Read 5 chapters", progress: 5, required: 5, redeemed: false },
+      { id: 5, label: "Daily check-in", progress: 1, required: 1, redeemed: true },
+    ];
+
+    try {
+      const dryRunRes = await checkout(page, baseUrl, {
+        logger,
+        context,
+        dryRun: true,
+      });
+      assert.equal(dryRunRes.claimedCount, 0);
+      assert.equal(dryRunRes.failedCount, 0);
+      assert.deepEqual(state.wxMissionClicks, []);
+
+      const realRes = await checkout(page, baseUrl, { logger, context });
+      assert.equal(realRes.claimedCount, 2);
+      assert.equal(realRes.failedCount, 1);
+      assert.deepEqual(state.wxMissionClicks, [2, 3, 4]);
+      assert.equal(state.wxMissions.find((m) => m.id === 2)?.redeemed, true);
+      assert.equal(state.wxMissions.find((m) => m.id === 3)?.redeemed, false);
+      assert.equal(state.wxMissions.find((m) => m.id === 4)?.redeemed, true);
+      assert.equal(state.wxAccordionClicks, 0);
+
+      // With failing mission removed, subsequent run returns 0 cleanly and quickly
+      state.wxMissions = state.wxMissions.filter((m) => m.id !== 3);
+      state.wxMissionClicks = [];
+      const doneRes = await checkout(page, baseUrl, { logger, context });
+      assert.equal(doneRes.claimedCount, 0);
+      assert.equal(doneRes.failedCount, 0);
+      assert.deepEqual(state.wxMissionClicks, []);
+      assert.equal(state.wxAccordionClicks, 0);
+    } finally {
+      state.rewardsMode = "legacy";
+    }
   });
 });

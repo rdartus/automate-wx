@@ -2,14 +2,16 @@ import type { SelectorChain } from "@rdartus/patchright-kit";
 
 export const WX_REWARD_SELECTORS = {
   checkinButton: [
+    { css: ".streaks-dialog button.streaks-action-button" },
+    { css: '[role="dialog"] button:has-text("Continue Reading")' },
     { role: "button", name: "^got\\s+it$" },
   ] as SelectorChain,
   dailyRewardsPath: "manage/subscriptions/daily-rewards",
-  activeRewardButtons: [
-    { css: "#app div.mx-auto > div.flex div:nth-child(2) button:not(:disabled)" },
-    { css: "main button:not(:disabled):has-text('Claim')" },
-  ] as SelectorChain,
-  activeRewardButtonCss:
+  missionsHeading: [{ text: "Mission rewards" }] as SelectorChain,
+  loadingIndicatorsCss:
+    "#loading-container-replacement, main .MuiCircularProgress-root, #app .MuiCircularProgress-root",
+  activeRewardButtonCss: "main button:not(:disabled), #app button:not(:disabled)",
+  legacyActiveRewardButtonCss:
     "#app div.mx-auto > div.flex div:nth-child(2) button:not(:disabled)",
 } as const;
 
