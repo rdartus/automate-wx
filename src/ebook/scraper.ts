@@ -1,7 +1,9 @@
 import { access } from "node:fs/promises";
 import path from "node:path";
-import type { BrowserContext, Page, Response } from "patchright";
+import type { BrowserContext, Page } from "patchright";
 import {
+  gotoWithChallengeGuard,
+  HttpStatusError,
   HumanInterventionRequiredError,
   retryWithBackoff,
   saveCookiesToFile,
@@ -9,6 +11,14 @@ import {
   writeFileAtomic,
   type Humanizer,
   type StructuredLogger,
+} from "@rdartus/patchright-kit";
+
+// Backward compatibility for callers importing these symbols from scraper.ts (e.g. epub.ts, tests).
+export {
+  HttpStatusError,
+  parseRetryAfterMs,
+  resolveCloudflareTurnstile,
+  type CloudflareTurnstileOutcome,
 } from "@rdartus/patchright-kit";
 import {
   guardAgainstHumanChallenge,
@@ -35,382 +45,8 @@ import type {
 
 const DEFAULT_MIN_CONTENT_LENGTH = 80;
 const DEFAULT_MANIFEST_FLUSH_EVERY = 10;
-const MAX_RETRY_AFTER_MS = 60_000;
-const NON_RETRYABLE_STATUSES = new Set([404, 410]);
-const TRANSIENT_STATUSES = new Set([429, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 const WX_FALLBACK_ADAPTER = new WxSiteAdapter();
-
-export class HttpStatusError extends Error {
-  readonly status: number;
-  readonly url: string;
-  readonly retryable: boolean;
-  readonly retryAfterMs?: number;
-
-  constructor(
-    status: number,
-    url: string,
-    retryable: boolean,
-    retryAfterMs?: number,
-  ) {
-    super(
-      `HTTP ${status} while fetching ${url}${retryAfterMs ? ` (Retry-After ${retryAfterMs}ms)` : ""}`,
-    );
-    this.name = "HttpStatusError";
-    this.status = status;
-    this.url = url;
-    this.retryable = retryable;
-    if (retryAfterMs !== undefined) {
-      this.retryAfterMs = retryAfterMs;
-    }
-  }
-}
-
-// --- Cloudflare Turnstile -------------------------------------------------
-
-const CF_SUSPECT_STATUSES = new Set([403, 503]);
-const CF_DETECT_TIMEOUT_MS = 4_000;
-const CF_RESOLVE_TIMEOUT_MS = 20_000;
-const CF_POLL_INTERVAL_MS = 200;
-const CF_MAX_CLICK_ATTEMPTS = 3;
-const CF_CLICK_COOLDOWN_MS = 2_500;
-const CF_POST_RESOLVE_SETTLE_MS = 5_000;
-
-export type CloudflareTurnstileOutcome =
-  | "no-challenge"
-  | "resolved"
-  | "unresolved";
-
-/**
- * Marqueurs DOM d'un challenge Cloudflare dans le document principal.
- * Une evaluate() peut échouer si la page navigue pendant l'appel : on retourne
- * alors false et la boucle de résolution re-vérifie l'URL au tour suivant.
- */
-async function hasCloudflareChallengeMarkers(page: Page): Promise<boolean> {
-  try {
-    return await page.evaluate(() => {
-      if (
-        document.querySelector(
-          'iframe[src*="challenges.cloudflare.com"], #challenge-running, #challenge-form, #challenge-stage, script[src*="/cdn-cgi/challenge-platform/"]',
-        )
-      ) {
-        return true;
-      }
-      return /just a moment|attention required|verify you are human|un instant/i.test(
-        document.title || "",
-      );
-    });
-  } catch {
-    return false;
-  }
-}
-
-/**
- * cf_clearance est httpOnly : invisible via document.cookie. On lit sa valeur
- * via le contexte navigateur pour détecter un *changement* (un cookie déjà
- * présent au chargement ne prouve pas que le challenge courant est résolu).
- */
-async function readCfClearance(page: Page): Promise<string | undefined> {
-  try {
-    const cookies = await page.context().cookies(page.url());
-    return cookies.find((cookie) => cookie.name === "cf_clearance")?.value;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Tentative de clic humanisée sur la checkbox Turnstile. Ne lève jamais :
- * un échec de clic est journalisé et la boucle de résolution réessaiera.
- * Retourne true si une tentative a eu lieu (checkbox visible), false si la
- * checkbox n'est pas (encore) visible — l'iframe peut charger après le goto.
- */
-async function tryClickTurnstileCheckbox(
-  page: Page,
-  humanizer: Humanizer | undefined,
-  logger: StructuredLogger | undefined,
-): Promise<boolean> {
-  try {
-    const checkbox = page
-      .frameLocator('iframe[src*="challenges.cloudflare.com"]')
-      .locator('input[type="checkbox"]')
-      .first();
-
-    if (!(await checkbox.isVisible().catch(() => false))) {
-      return false;
-    }
-
-    if (humanizer) {
-      await humanizer.delay(800, 1500);
-    } else {
-      await sleep(800 + Math.random() * 700);
-    }
-
-    const box = await checkbox.boundingBox();
-    if (box) {
-      const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
-      await page.mouse.move(x, y, { steps: 15 });
-      if (humanizer) {
-        await humanizer.delay(300, 600);
-      } else {
-        await sleep(300 + Math.random() * 300);
-      }
-      // Clic via la souris déjà positionnée : locator.click() re-téléporterait
-      // le curseur et annulerait l'approche humanisée.
-      await page.mouse.click(x, y);
-    } else {
-      await checkbox.click({ timeout: 2_000 });
-    }
-    logger?.info("CF_TURNSTILE_CLICKED", "Checkbox Turnstile cliquée.");
-    return true;
-  } catch (error) {
-    logger?.warn(
-      "CF_TURNSTILE_CLICK_FAILED",
-      "Échec du clic sur la checkbox Turnstile (nouvelle tentative possible).",
-      {
-        data: { error: error instanceof Error ? error.message : String(error) },
-      },
-    );
-    return true;
-  }
-}
-
-/**
- * Détecte un challenge Cloudflare/Turnstile et attend sa résolution.
- *
- * - Page normale (statut OK, aucun marqueur) : retour immédiat, aucun délai.
- * - Statut suspect (403/503) ou marqueurs DOM : boucle de scrutation bornée qui
- *   clique sur la checkbox si elle apparaît et attend un signal de résolution
- *   réel (navigation hors de l'interstitiel, nouveau cookie cf_clearance,
- *   disparition des marqueurs).
- * - Les timeouts de détection et de résolution sont séparés : un timeout ne
- *   signifie jamais "résolu". En cas d'échec, on retourne "unresolved" et on
- *   laisse guardAgainstHumanChallenge déclencher l'intervention humaine.
- */
-export async function resolveCloudflareTurnstile(
-  page: Page,
-  options?: {
-    humanizer?: Humanizer;
-    logger?: StructuredLogger;
-    statusHint?: number;
-    detectTimeoutMs?: number;
-    resolveTimeoutMs?: number;
-  },
-): Promise<CloudflareTurnstileOutcome> {
-  const { humanizer, logger } = options ?? {};
-  const detectTimeoutMs = options?.detectTimeoutMs ?? CF_DETECT_TIMEOUT_MS;
-  const resolveTimeoutMs = options?.resolveTimeoutMs ?? CF_RESOLVE_TIMEOUT_MS;
-  const suspiciousStatus =
-    options?.statusHint !== undefined &&
-    CF_SUSPECT_STATUSES.has(options.statusHint);
-
-  const startUrl = page.url();
-  const initialClearance = await readCfClearance(page);
-  const startedAt = Date.now();
-
-  let markersSeen = false;
-  let markerFreeStreak = 0;
-  let clickAttempts = 0;
-  let lastClickAt = 0;
-
-  const settleAfterNavigation = async (): Promise<void> => {
-    await page
-      .waitForLoadState("domcontentloaded", { timeout: 10_000 })
-      .catch(() => undefined);
-  };
-
-  while (!page.isClosed()) {
-    const elapsed = Date.now() - startedAt;
-    const markers = await hasCloudflareChallengeMarkers(page);
-
-    // Fast path : page normale, aucun soupçon → sortie sans attente.
-    if (!markers && !markersSeen && !suspiciousStatus) {
-      return "no-challenge";
-    }
-
-    // Signal 1 : l'interstitiel a navigué vers la vraie page (auto-résolution
-    // ou redirection). C'est le cas des interstitiels 403 qui redirigent.
-    if (page.url() !== startUrl) {
-      await settleAfterNavigation();
-      logger?.info(
-        "CF_TURNSTILE_RESOLVED",
-        "Challenge Cloudflare résolu par navigation vers la page cible.",
-      );
-      return "resolved";
-    }
-
-    // Signal 2 : cookie cf_clearance nouveau/modifié (challenge validé).
-    const clearance = await readCfClearance(page);
-    if (clearance && clearance !== initialClearance) {
-      // Cloudflare recharge souvent la page après validation : on laisse une
-      // courte fenêtre à la navigation pour que le document courant soit à jour.
-      const settleDeadline = Date.now() + CF_POST_RESOLVE_SETTLE_MS;
-      while (
-        Date.now() < settleDeadline &&
-        !page.isClosed() &&
-        page.url() === startUrl &&
-        (await hasCloudflareChallengeMarkers(page))
-      ) {
-        await sleep(CF_POLL_INTERVAL_MS);
-      }
-      if (page.url() !== startUrl) {
-        await settleAfterNavigation();
-      }
-      logger?.info(
-        "CF_TURNSTILE_RESOLVED",
-        "Cookie cf_clearance obtenu : challenge Cloudflare résolu.",
-      );
-      return "resolved";
-    }
-
-    if (markers) {
-      if (!markersSeen) {
-        logger?.info(
-          "CF_TURNSTILE_DETECTED",
-          "Challenge Cloudflare détecté. Tentative de résolution automatique...",
-        );
-      }
-      markersSeen = true;
-      markerFreeStreak = 0;
-
-      if (
-        clickAttempts < CF_MAX_CLICK_ATTEMPTS &&
-        Date.now() - lastClickAt >= CF_CLICK_COOLDOWN_MS
-      ) {
-        const attempted = await tryClickTurnstileCheckbox(page, humanizer, logger);
-        if (attempted) {
-          clickAttempts += 1;
-          lastClickAt = Date.now();
-        }
-      }
-    } else if (markersSeen) {
-      // Signal 3 : les marqueurs ont disparu sans navigation (challenge
-      // invisible résolu sur place). Deux tours consécutifs pour éviter les
-      // faux positifs pendant un rechargement d'iframe.
-      markerFreeStreak += 1;
-      if (markerFreeStreak >= 2) {
-        logger?.info(
-          "CF_TURNSTILE_RESOLVED",
-          "Challenge Cloudflare disparu (résolution invisible).",
-        );
-        return "resolved";
-      }
-    } else if (elapsed >= detectTimeoutMs) {
-      // Statut 403/503 sans aucun marqueur de challenge : vraie erreur HTTP,
-      // on laisse assertOkOrThrowHttpStatus décider (retry ou erreur).
-      return "no-challenge";
-    }
-
-    if (markersSeen && elapsed >= resolveTimeoutMs) {
-      logger?.warn(
-        "CF_TURNSTILE_UNRESOLVED",
-        `Challenge Cloudflare toujours présent après ${resolveTimeoutMs}ms — délégation à la garde anti-challenge.`,
-      );
-      return "unresolved";
-    }
-
-    await sleep(CF_POLL_INTERVAL_MS);
-  }
-
-  return "unresolved";
-}
-
-/**
- * Navigue vers `url` en suivant la dernière réponse du document principal.
- * Indispensable car un interstitiel 403/503 peut se résoudre par redirection
- * ou rechargement : la réponse initiale ne représente plus le document courant.
- */
-interface TrackedNavigation {
-  initialResponse: Response | null;
-  currentResponse(): Response | null;
-  dispose(): void;
-}
-
-async function gotoTracked(page: Page, url: string): Promise<TrackedNavigation> {
-  let latest: Response | null = null;
-  const onResponse = (res: Response): void => {
-    const req = res.request();
-    if (
-      res.frame() === page.mainFrame() &&
-      req.isNavigationRequest() &&
-      req.resourceType() === "document"
-    ) {
-      latest = res;
-    }
-  };
-  page.on("response", onResponse);
-  let initial: Response | null = null;
-  try {
-    initial = await page.goto(url, { waitUntil: "domcontentloaded" });
-  } catch (error) {
-    page.off("response", onResponse);
-    throw error;
-  }
-  return {
-    initialResponse: initial,
-    currentResponse: () => latest ?? initial,
-    dispose: () => page.off("response", onResponse),
-  };
-}
-
-/**
- * Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into ms,
- * capped at `maxMs`.
- */
-export function parseRetryAfterMs(
-  headerValue: string | undefined,
-  maxMs = MAX_RETRY_AFTER_MS,
-): number | undefined {
-  if (!headerValue) {
-    return undefined;
-  }
-  const trimmed = headerValue.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  if (/^\d+$/.test(trimmed)) {
-    const seconds = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(seconds * 1_000, maxMs);
-    }
-    return undefined;
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (Number.isFinite(parsedDate)) {
-    const delta = Math.max(0, parsedDate - Date.now());
-    return Math.min(delta, maxMs);
-  }
-  return undefined;
-}
-
-async function sleep(ms: number): Promise<void> {
-  if (ms <= 0) {
-    return;
-  }
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function assertOkOrThrowHttpStatus(
-  response: Response | null,
-  url: string,
-): { retryAfterMs?: number } {
-  if (!response) {
-    return {};
-  }
-  const status = response.status();
-  if (status < 400) {
-    return {};
-  }
-  if (NON_RETRYABLE_STATUSES.has(status)) {
-    throw new HttpStatusError(status, url, false);
-  }
-  if (TRANSIENT_STATUSES.has(status)) {
-    const retryAfterMs = parseRetryAfterMs(response.headers()["retry-after"]);
-    throw new HttpStatusError(status, url, true, retryAfterMs);
-  }
-  throw new HttpStatusError(status, url, status >= 500);
-}
 
 function countWords(text: string): number {
   const matches = text.trim().match(/\S+/g);
@@ -442,8 +78,7 @@ export async function extractChapterMarkdownFromPage(
     logger?: StructuredLogger;
   },
 ): Promise<{ status: "ok"; title: string; markdown: string } | { status: "locked"; reason: string }> {
-  const response = await page.goto(chapterUrl, { waitUntil: "domcontentloaded" });
-  assertOkOrThrowHttpStatus(response, chapterUrl);
+  await gotoWithChallengeGuard(page, chapterUrl, { logger: options.logger });
   return WX_FALLBACK_ADAPTER.extractChapterContent(page, chapterUrl, options);
 }
 
@@ -536,59 +171,27 @@ export async function scrapeBookToMarkdown(
 
   let activeContext = context;
 
-  /**
-   * goto + résolution Turnstile + garde anti-challenge + vérification HTTP.
-   * Le statut HTTP est vérifié sur la DERNIÈRE réponse du document principal
-   * (pas la réponse initiale, périmée si l'interstitiel a redirigé/rechargé),
-   * et ignoré si un challenge vient d'être résolu.
-   */
-  const gotoWithChallengeGuard = async (target: Page, url: string): Promise<void> => {
-    const nav = await gotoTracked(target, url);
-    try {
-      const turnstileOutcome = await resolveCloudflareTurnstile(target, {
-        humanizer,
-        logger,
-        statusHint: nav.initialResponse?.status(),
-        detectTimeoutMs: cloudflareTurnstile?.detectTimeoutMs,
-        resolveTimeoutMs: cloudflareTurnstile?.resolveTimeoutMs,
-      });
-      const challengeResolved = await guardAgainstHumanChallenge(target, activeContext, {
-        logger,
-        diagnostics,
-        humanIntervention,
-        saveCookiesFile,
-        cookieOwnerUid,
-        cookieOwnerGid,
-        storeId: adapter.id,
-      });
-      if (!challengeResolved && turnstileOutcome !== "resolved") {
-        try {
-          assertOkOrThrowHttpStatus(nav.currentResponse(), url);
-        } catch (httpErr) {
-          if (
-            httpErr instanceof HttpStatusError &&
-            httpErr.retryable &&
-            httpErr.retryAfterMs &&
-            httpErr.retryAfterMs > 0
-          ) {
-            logger?.warn(
-              "EBOOK_HTTP_RETRY_AFTER",
-              `Honoring Retry-After (${httpErr.retryAfterMs}ms) on HTTP ${httpErr.status}`,
-              { url },
-            );
-            await sleep(httpErr.retryAfterMs);
-          }
-          throw httpErr;
-        }
-      }
-    } finally {
-      nav.dispose();
-    }
+  const gotoGuarded = async (target: Page, url: string): Promise<void> => {
+    await gotoWithChallengeGuard(target, url, {
+      humanizer,
+      logger,
+      cloudflareTurnstile,
+      challengeGuard: (p) =>
+        guardAgainstHumanChallenge(p, activeContext, {
+          logger,
+          diagnostics,
+          humanIntervention,
+          saveCookiesFile,
+          cookieOwnerUid,
+          cookieOwnerGid,
+          storeId: adapter.id,
+        }),
+    });
   };
 
   await retryWithBackoff(
     async () => {
-      await gotoWithChallengeGuard(page, bookUrl);
+      await gotoGuarded(page, bookUrl);
     },
     {
       maxAttempts: 3,
@@ -785,7 +388,7 @@ export async function scrapeBookToMarkdown(
         const outcome = await retryWithBackoff(
           async () => {
             const tab = await ensureChapterPage();
-            await gotoWithChallengeGuard(tab, ch.url);
+            await gotoGuarded(tab, ch.url);
             return adapter.extractChapterContent(tab, ch.url, {
               chapterId,
               fallbackTitle: ch.title,

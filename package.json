@@ -20,7 +20,7 @@
     "ebook:sync": "tsx src/ebook-cli.ts sync"
   },
   "dependencies": {
-    "@rdartus/patchright-kit": "^1.4.0",
+    "@rdartus/patchright-kit": "^1.5.0",
     "dotenv": "^17.2.0",
     "execa": "^9.6.1",
     "patchright": "1.61.1"

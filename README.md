@@ -1,6 +1,6 @@
 # automate-wx
 
-Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markdown incrémental et génération d'eBooks EPUB3) mutualisée avec [`store-relay`](../store-relay) via **`@rdartus/patchright-kit` (`^1.4.0`)** et **`ghcr.io/rdartus/patchright-gpu-runtime:1.4`**.
+Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markdown incrémental et génération d'eBooks EPUB3) mutualisée avec [`store-relay`](../store-relay) via **`@rdartus/patchright-kit` (`^1.5.0`)** et **`ghcr.io/rdartus/patchright-gpu-runtime:1.5`**.
 
 ## Architecture
 
