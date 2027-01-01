@@ -140,6 +140,68 @@ describe("run summary webhook", () => {
       const fail = await sendRunSummaryWebhook(url, payload);
       assert.equal(fail, false);
     } finally {
+      server.closeAllConnections?.();
+      server.close();
+    }
+  });
+
+  it("sends native ntfy headers and Markdown body for ntfy webhook URLs", async () => {
+    let lastHeaders: http.IncomingHttpHeaders = {};
+    let lastBody = "";
+    const server: Server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        lastHeaders = req.headers;
+        lastBody = body;
+        res.writeHead(200);
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/automate-wx?auth=test`;
+
+    try {
+      const okPayload = {
+        version: "1.3.3",
+        dryRun: false,
+        durationMs: 724_093,
+        unlockedTotal: 0,
+        chaptersScrapedTotal: 5,
+        epubsBuilt: 1,
+        bookErrors: [],
+        ebookErrors: [],
+      };
+      assert.equal(await sendRunSummaryWebhook(url, okPayload), true);
+      assert.ok(String(lastHeaders["content-type"]).startsWith("text/plain"));
+      assert.equal(lastHeaders.title, "automate-wx v1.3.3 - OK");
+      assert.equal(lastHeaders.priority, "default");
+      assert.equal(lastHeaders.tags, "white_check_mark,books");
+      assert.equal(lastHeaders.markdown, "yes");
+      assert.ok(lastBody.includes("**Durée** : 12m 4s"));
+      assert.ok(lastBody.includes("EPUBs : **1**"));
+      assert.ok(!lastBody.startsWith("{"));
+
+      const warnPayload = {
+        ...okPayload,
+        ebookErrors: [
+          {
+            url: "https://lightnovelworld.net/novel/shadow-slave/?__cf_chl_rt_tk=" + "a".repeat(120),
+            message: "HTTP 403",
+          },
+        ],
+      };
+      assert.equal(await sendRunSummaryWebhook(url, warnPayload), true);
+      assert.equal(lastHeaders.title, "automate-wx v1.3.3 - WARN (1 erreur)");
+      assert.equal(lastHeaders.priority, "high");
+      assert.equal(lastHeaders.tags, "warning,books");
+      assert.ok(lastBody.includes("**Erreurs :**"));
+      assert.ok(lastBody.includes("HTTP 403"));
+      assert.ok(!lastBody.includes("__cf_chl_rt_tk"));
+    } finally {
+      server.closeAllConnections?.();
       server.close();
     }
   });
