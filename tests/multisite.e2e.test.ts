@@ -139,7 +139,7 @@ function startMultiSiteFixtureServer(): Promise<{ server: Server; baseUrl: strin
       return;
     }
 
-    // 3. Simulated Cloudflare interstitial route
+    // 3. Simulated Cloudflare interstitial route (persistent challenge, never resolves)
     if (pathname === "/cf-blocked/novel/test/") {
       res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!doctype html>
@@ -216,6 +216,116 @@ function startMultiSiteFixtureServer(): Promise<{ server: Server; baseUrl: strin
       return;
     }
 
+    // 6. Turnstile checkbox challenge: clicking the checkbox inside the (local)
+    // challenges.cloudflare.com iframe sets cf_clearance, then the interstitial
+    // navigates to the real chapter. The iframe src attribute intentionally
+    // contains "challenges.cloudflare.com" so the scraper's frameLocator
+    // selector matches, while staying same-origin so document.cookie works.
+    if (pathname === "/cf-click/novel/demo/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en-US">
+        <head><title>CF Click Demo</title></head>
+        <body>
+          <h1 class="entry-title">CF Click Demo</h1>
+          <div class="eplister">
+            <ul>
+              <li><a href="/cf-click/chapter-1/"><div class="epl-num">Vol. 1 Ch. 1</div><div class="epl-title">Nightmare Begins</div></a></li>
+            </ul>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    if (pathname === "/cf-click/chapter-1/") {
+      res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html>
+        <head>
+          <title>Just a moment...</title>
+          <script>
+            const timer = setInterval(() => {
+              if (document.cookie.includes("cf_clearance=")) {
+                clearInterval(timer);
+                window.location.href = "/shadow-slave-chapter-1/";
+              }
+            }, 100);
+          </script>
+        </head>
+        <body>
+          <div id="challenge-stage">
+            <p>Checking your browser before accessing the site.</p>
+            <iframe src="/cf/challenges.cloudflare.com/turnstile" width="300" height="65"></iframe>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    if (pathname === "/cf/challenges.cloudflare.com/turnstile") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html>
+        <body style="margin:0">
+          <label><input type="checkbox" id="cf-checkbox" style="width:24px;height:24px"/> Verify you are human</label>
+          <script>
+            document.getElementById("cf-checkbox").addEventListener("click", () => {
+              document.cookie = "cf_clearance=e2e-clearance; path=/";
+            });
+          </script>
+        </body>
+        </html>`);
+      return;
+    }
+
+    // 7. Invisible challenge resolved IN PLACE (no navigation): the 403 document
+    // already contains the chapter markup; after 600ms the challenge markers
+    // disappear and the title becomes the real chapter title.
+    if (pathname === "/cf-invisible/novel/demo/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en-US">
+        <head><title>CF Invisible Demo</title></head>
+        <body>
+          <h1 class="entry-title">CF Invisible Demo</h1>
+          <div class="eplister">
+            <ul>
+              <li><a href="/cf-invisible/chapter-1/"><div class="epl-num">Vol. 1 Ch. 1</div><div class="epl-title">Nightmare Begins</div></a></li>
+            </ul>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
+    if (pathname === "/cf-invisible/chapter-1/") {
+      res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en">
+        <head>
+          <title>Just a moment...</title>
+          <script>
+            setTimeout(() => {
+              document.getElementById("challenge-stage")?.remove();
+              document.title = "Shadow Slave - Chapter 1";
+            }, 600);
+          </script>
+        </head>
+        <body>
+          <div id="challenge-stage">
+            <p>Checking your browser before accessing the site.</p>
+          </div>
+          <div class="epheader"><h1 class="entry-title">Chapter 1: Nightmare Begins</h1></div>
+          <div class="epcontent entry-content">
+            <p class="ai-optimize-6">Opening paragraph of Shadow Slave chapter 1 with plenty of authentic webnovel narrative text to verify chronological ordering and clean EPUB output.</p>
+            <p class="ai-optimize-6">Sunny checked his runes: <em>True Name</em> and &lt;Aspect: Shadow Slave&gt; shimmering in the dark for $0.</p>
+          </div>
+        </body>
+        </html>`);
+      return;
+    }
+
     res.writeHead(404);
     res.end("Not found");
   });
@@ -228,7 +338,7 @@ function startMultiSiteFixtureServer(): Promise<{ server: Server; baseUrl: strin
   });
 }
 
-describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
+describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard & Turnstile)", () => {
   let server: Server;
   let baseUrl: string;
   let tmpDir: string;
@@ -358,7 +468,9 @@ describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
     const built = await compileBookBySlug(ebooksDir, "star-tale", { engine: "native", logger });
     assert.equal(built.validation?.valid, true);
 
-    // Cloudflare interstitial must fail fast with HumanInterventionRequiredError (no retry loop)
+    // Cloudflare interstitial must fail fast with HumanInterventionRequiredError (no retry loop).
+    // Bound the Turnstile auto-resolution window so "fail fast" stays fast: the persistent
+    // challenge is declared unresolved after ~1.5s, then the guard escalates immediately.
     await assert.rejects(
       () =>
         scrapeBookToMarkdown(page, context, {
@@ -368,6 +480,7 @@ describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
           logger,
           diagnostics,
           humanIntervention: { enabled: false, timeoutMs: 0 },
+          cloudflareTurnstile: { detectTimeoutMs: 500, resolveTimeoutMs: 1_500 },
         }),
       (err: unknown) => err instanceof HumanInterventionRequiredError,
     );
@@ -401,6 +514,8 @@ describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
     assert.equal(retried522.scrapedCount, 1);
     assert.equal(retried522.errorCount, 0);
 
+    // The 403 interstitial self-resolves via redirect at t=400ms. The scraper must
+    // neither reject the stale 403 response nor lose the chapter to an error entry.
     const resolved403 = await scrapeBookToMarkdown(page, context, {
       bookUrl: `${baseUrl}/cf-resolved/novel/demo/`,
       slugOverride: "cf-resolved-demo",
@@ -411,8 +526,92 @@ describe("multi-site eBook E2E (Themesia, Generic, Cloudflare guard)", () => {
       logger,
       diagnostics,
       humanIntervention: { enabled: true, timeoutMs: 15_000 },
+      cloudflareTurnstile: { resolveTimeoutMs: 10_000 },
     });
     assert.equal(resolved403.scrapedCount, 1);
     assert.equal(resolved403.errorCount, 0);
+
+    const manifest = JSON.parse(await readFile(resolved403.manifestPath, "utf8")) as {
+      chapters: Array<{ index: number; status: string; filename: string; error?: string }>;
+    };
+    assert.equal(manifest.chapters.length, 1);
+    assert.equal(manifest.chapters[0].status, "ok");
+    const md = await readFile(
+      path.join(resolved403.bookDir, "chapters", manifest.chapters[0].filename),
+      "utf8",
+    );
+    assert.ok(md.includes("Opening paragraph of Shadow Slave chapter 1"));
+  });
+
+  it("automatically clicks the Turnstile checkbox and follows cf_clearance to the real chapter", async () => {
+    const runId = createRunId();
+    const artifactsDir = path.join(tmpDir, "artifacts");
+    const logger = new StructuredLogger({
+      runId,
+      artifactsDir,
+      logLevel: "info",
+      writeToFile: false,
+      stdout: () => undefined,
+    });
+    const diagnostics = new DiagnosticsCollector(artifactsDir, runId, logger);
+    const { context, page } = await browserManager.launch();
+    const ebooksDir = path.join(tmpDir, "ebooks");
+
+    // humanIntervention disabled on purpose: success must come from the automatic
+    // Turnstile bypass (checkbox click -> cf_clearance), not a human fallback.
+    const cleared = await scrapeBookToMarkdown(page, context, {
+      bookUrl: `${baseUrl}/cf-click/novel/demo/`,
+      slugOverride: "cf-click-demo",
+      ebooksDir,
+      adapter: "themesia",
+      chapterDelayMinMs: 0,
+      chapterDelayMaxMs: 0,
+      logger,
+      diagnostics,
+      humanIntervention: { enabled: false, timeoutMs: 0 },
+      cloudflareTurnstile: { resolveTimeoutMs: 15_000 },
+    });
+    assert.equal(cleared.scrapedCount, 1);
+    assert.equal(cleared.errorCount, 0);
+
+    const manifest = JSON.parse(await readFile(cleared.manifestPath, "utf8")) as {
+      chapters: Array<{ status: string; filename: string }>;
+    };
+    assert.equal(manifest.chapters[0].status, "ok");
+    const md = await readFile(
+      path.join(cleared.bookDir, "chapters", manifest.chapters[0].filename),
+      "utf8",
+    );
+    assert.ok(md.includes("Opening paragraph of Shadow Slave chapter 1"));
+  });
+
+  it("survives an invisible challenge resolved in place without navigation", async () => {
+    const runId = createRunId();
+    const artifactsDir = path.join(tmpDir, "artifacts");
+    const logger = new StructuredLogger({
+      runId,
+      artifactsDir,
+      logLevel: "info",
+      writeToFile: false,
+      stdout: () => undefined,
+    });
+    const diagnostics = new DiagnosticsCollector(artifactsDir, runId, logger);
+    const { context, page } = await browserManager.launch();
+    const ebooksDir = path.join(tmpDir, "ebooks");
+
+    const invisible = await scrapeBookToMarkdown(page, context, {
+      bookUrl: `${baseUrl}/cf-invisible/novel/demo/`,
+      slugOverride: "cf-invisible-demo",
+      ebooksDir,
+      adapter: "themesia",
+      chapterDelayMinMs: 0,
+      chapterDelayMaxMs: 0,
+      logger,
+      diagnostics,
+      humanIntervention: { enabled: false, timeoutMs: 0 },
+      cloudflareTurnstile: { resolveTimeoutMs: 10_000 },
+    });
+    assert.equal(invisible.scrapedCount, 1);
+    assert.equal(invisible.errorCount, 0);
   });
 });
