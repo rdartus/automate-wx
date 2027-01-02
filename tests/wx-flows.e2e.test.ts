@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import {
+  Humanizer,
   SecretValue,
   StealthBrowserManager,
   StructuredLogger,
@@ -670,6 +671,97 @@ function startFixtureServer(state: {
       return;
     }
 
+    if (pathname === "/novel/sticky-animated-wx") {
+      const volumeBlocks = Array.from({ length: 12 }, (_, idx) => {
+        const volNum = 12 - idx;
+        const alreadyOpen = volNum === 12;
+        const chA = (volNum - 1) * 2 + 1;
+        const chB = chA + 1;
+        const links = [
+          `<a href="/novel/sticky-animated-wx/ch-${chB}" style="display:flex;align-items:center;height:125px;border-bottom:1px solid #ddd;padding:0 16px;"><span>Chapter ${chB} – Vol ${volNum} Part B</span></a>`,
+          `<a href="/novel/sticky-animated-wx/ch-${chA}" style="display:flex;align-items:center;height:125px;border-bottom:1px solid #ddd;padding:0 16px;"><span>Chapter ${chA} – Vol ${volNum} Part A</span></a>`,
+        ].join("");
+        return `<div class="MuiAccordion-root" style="margin-bottom:12px;border:1px solid #ccc;border-radius:8px;overflow:hidden;">
+          <h3 class="MuiAccordion-heading" style="margin:0;">
+            <button type="button" aria-expanded="${alreadyOpen ? "true" : "false"}" style="width:100%;height:64px;text-align:left;padding:0 16px;background:#f5f5f5;border:0;cursor:pointer;" onclick="
+              const acc = this.closest('.MuiAccordion-root');
+              const col = acc.querySelector('.MuiCollapse-root');
+              const inner = acc.querySelector('.MuiCollapse-inner');
+              const exp = this.getAttribute('aria-expanded') === 'true';
+              this.setAttribute('aria-expanded', String(!exp));
+              if (exp) {
+                col.classList.remove('MuiCollapse-entered');
+                col.style.height = '0px';
+              } else {
+                const targetH = inner.scrollHeight;
+                col.style.height = targetH + 'px';
+                setTimeout(() => {
+                  if (this.getAttribute('aria-expanded') === 'true') {
+                    col.classList.add('MuiCollapse-entered');
+                    col.style.height = 'auto';
+                  }
+                }, 260);
+              }
+            "><span>${volNum}</span> <span>Volume ${volNum}</span></button>
+          </h3>
+          <div class="MuiCollapse-root${alreadyOpen ? " MuiCollapse-entered" : ""}" style="height:${alreadyOpen ? "auto" : "0px"};overflow:hidden;transition:height 0.25s ease;">
+            <div class="MuiCollapse-inner">
+              <div role="region">${links}</div>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html lang="en">
+        <head><meta charset="utf-8"/><title>Sticky Animated WX</title></head>
+        <body style="margin:0;padding:0;font-family:sans-serif;">
+          <header id="sticky-header" style="position:sticky;top:0;z-index:1100;height:72px;background:#111;color:#fff;display:flex;align-items:center;padding:0 24px;transition:transform 0.15s ease;">
+            <a href="/" style="display:inline-flex;align-items:center;width:100%;height:100%;color:#fff;text-decoration:none;font-weight:bold;">WX Home</a>
+          </header>
+          <main style="max-width:960px;margin:0 auto;padding:24px;">
+            <h1>Sticky Animated Novel</h1>
+            <div style="height:260px;">Novel synopsis spacer</div>
+            <div id="novel-tabs">
+              <div role="tablist" style="display:flex;gap:12px;margin-bottom:16px;">
+                <button id="sa-tab-0" role="tab" type="button" aria-selected="true" aria-controls="sa-panel-0">About</button>
+                <button id="sa-tab-1" role="tab" type="button" aria-selected="false" aria-controls="sa-panel-1" onclick="
+                  document.getElementById('sa-tab-0').setAttribute('aria-selected','false');
+                  document.getElementById('sa-tab-1').setAttribute('aria-selected','true');
+                  document.getElementById('sa-panel-0').classList.add('visibility-hidden');
+                  document.getElementById('sa-panel-0').hidden = true;
+                  document.getElementById('sa-panel-1').classList.remove('visibility-hidden');
+                  document.getElementById('sa-panel-1').hidden = false;
+                ">Chapters</button>
+              </div>
+              <div id="sa-panel-0" role="tabpanel"><p>About content</p></div>
+              <div id="sa-panel-1" role="tabpanel" class="visibility-hidden" hidden>
+                <div><button type="button">Newest</button></div>
+                ${volumeBlocks}
+              </div>
+            </div>
+            <div style="height:400px;">Footer spacer</div>
+          </main>
+          <script>
+            let lastY = window.scrollY;
+            const hdr = document.getElementById("sticky-header");
+            window.addEventListener("scroll", () => {
+              const y = window.scrollY;
+              if (y > lastY && y > 100) {
+                hdr.style.transform = "translateY(-72px)";
+                hdr.style.visibility = "hidden";
+              } else {
+                hdr.style.transform = "none";
+                hdr.style.visibility = "visible";
+              }
+              lastY = y;
+            });
+          </script>
+        </body></html>`);
+      return;
+    }
+
     if (pathname === "/novel/empty-chapters") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(
@@ -686,6 +778,25 @@ function startFixtureServer(state: {
                 </div>
               </div>
             </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/modern-wx-meta/pw-chapter-1") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Perfect World - Chapter 1",
+          `<header><button type="button">Log out</button></header>
+          <main>
+            <h4 data-testid="heading"><span data-testid="title">Chapter 1</span></h4>
+            <div class="prose">
+              <p>Stone Village was situated within the boundless mountain range, surrounded on all sides by great peaks and deep ravines.</p>
+              <p>Sunlight passed through the dying leaves of the giant willow tree.</p>
+            </div>
+            <h1>Related Novels</h1>
           </main>`,
         ),
       );
@@ -768,6 +879,34 @@ function startFixtureServer(state: {
               <p>This is chapter ${num} with enough readable prose to pass validation and verify clean <span style="font-weight:bold">bold</span> and <em>italic</em> rendering across the entire &lt;System&gt; screen for $50.<sup id="footnote-ref-1"><a href="#footnote-1">1</a></sup></p>
               <p>A second paragraph follows with a hard break<br/>right here so EPUB formatting stays crisp and faithful for every reader.</p>
               <div id="footnote-1"><a href="#footnote-ref-1">↑</a> 1. Translator note for chapter ${num}.</div>
+            </div>
+          </main>`,
+        ),
+      );
+      return;
+    }
+
+    if (pathname === "/novel/modern-wx-meta") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        wrap(
+          "Perfect World - WX",
+          `<main>
+            <h1>Perfect World</h1>
+            <div>
+              <div><div>Author:</div><div>Chen Dong (辰东)</div></div>
+              <div><div>Translator:</div><div>Pika</div></div>
+            </div>
+            <div id="novel-tabs">
+              <button role="tab" type="button" aria-selected="true" aria-controls="mw-panel">Chapters</button>
+              <div id="mw-panel" role="tabpanel">
+                <div class="MuiAccordion-root">
+                  <h3><button type="button" aria-expanded="true" style="display:flex;gap:8px"><span>1</span><span>Prologue - Chapter 100</span></button></h3>
+                  <div role="region">
+                    <a href="/novel/modern-wx-meta/pw-chapter-1"><span>Chapter 1</span></a>
+                  </div>
+                </div>
+              </div>
             </div>
           </main>`,
         ),
@@ -903,6 +1042,7 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
       chapterDelayMaxMs: 0,
       manifestFlushEvery: 2,
       recycleEveryChapters: 2,
+      memoryRecycleRatio: 0,
       onRecycleBrowser: async () => {
         recycledCount += 1;
         return { context, page };
@@ -1036,6 +1176,63 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     assert.equal(chapters[0].isOwned, true);
     assert.ok(chapters[1].volume?.includes("Volume 1"));
     assert.ok(chapters[2].volume?.includes("Volume 2"));
+  });
+
+  it("unfolds sticky-header animated MUI accordions using Humanizer without drift or toggling open ones", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+    const { openChaptersTabAndUnfold, extractChapterList } = await import("../src/wx/bookPage.js");
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${baseUrl}/novel/sticky-animated-wx`, { waitUntil: "domcontentloaded" });
+    await page.evaluate(() => {
+      (window as unknown as { __mouseMoves: number }).__mouseMoves = 0;
+      window.addEventListener("mousemove", () => {
+        (window as unknown as { __mouseMoves: number }).__mouseMoves += 1;
+      });
+    });
+
+    const humanizer = new Humanizer({ enabled: true });
+    let clickCalls = 0;
+    let scrollCalls = 0;
+    const origClick = humanizer.click.bind(humanizer);
+    const origScroll = humanizer.scroll.bind(humanizer);
+    humanizer.click = async (p, loc) => {
+      clickCalls += 1;
+      return origClick(p, loc);
+    };
+    humanizer.scroll = async (p, deltaY) => {
+      scrollCalls += 1;
+      return origScroll(p, deltaY);
+    };
+
+    await openChaptersTabAndUnfold(page, { logger, humanizer });
+
+    assert.ok(
+      page.url().endsWith("/novel/sticky-animated-wx"),
+      `Unexpected navigation drift to ${page.url()}`,
+    );
+    // 1 Chapters tab + 11 collapsed volumes (Volume 12 starts expanded and must NOT be clicked)
+    assert.equal(clickCalls, 12);
+    assert.ok(scrollCalls > 0, `Expected humanizer.scroll to be called, got ${scrollCalls}`);
+
+    const mouseMoveCount = await page.evaluate(
+      () => (window as unknown as { __mouseMoves: number }).__mouseMoves,
+    );
+    assert.ok(
+      mouseMoveCount >= 11 * 5,
+      `Expected Bézier mousemove events >= ${11 * 5}, got ${mouseMoveCount}`,
+    );
+
+    const expandedCount = await page
+      .locator('#sa-panel-1 h3 button[aria-expanded="true"]')
+      .count();
+    assert.equal(expandedCount, 12);
+
+    const chapters = await extractChapterList(page, { isFreeForAll: false });
+    assert.equal(chapters.length, 24);
+    assert.equal(chapters[0].slug, "ch-1");
+    assert.equal(chapters[23].slug, "ch-24");
   });
 
   it("throws instead of silently succeeding when 0 chapters are extracted despite free chapters available", async () => {
@@ -1179,5 +1376,124 @@ describe("automate-wx E2E flows (real Chrome Patchright)", () => {
     } finally {
       state.rewardsMode = "legacy";
     }
+  });
+
+  it("extracts modern WX author/translator metadata, spaced volume labels, and real chapter heading instead of Related Novels", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+    const {
+      extractBookMetadataFromPage,
+      extractChapterList,
+      openChaptersTabAndUnfold,
+    } = await import("../src/wx/bookPage.js");
+    const { WxSiteAdapter } = await import("../src/sites/wx.js");
+
+    await page.goto(`${baseUrl}/novel/modern-wx-meta`, { waitUntil: "domcontentloaded" });
+    const meta = await extractBookMetadataFromPage(page, `${baseUrl}/novel/modern-wx-meta`, "en");
+    assert.equal(meta.author, "Chen Dong (辰东)");
+    assert.equal(meta.translator, "Pika");
+
+    await openChaptersTabAndUnfold(page, { logger });
+    const chapters = await extractChapterList(page, { isFreeForAll: true });
+    assert.equal(chapters.length, 1);
+    assert.equal(chapters[0].volume, "1 Prologue - Chapter 100");
+
+    // Verify WxSiteAdapter extracts the real chapter title rather than <h1>Related Novels</h1>
+    await page.goto(`${baseUrl}/novel/modern-wx-meta/pw-chapter-1`, { waitUntil: "domcontentloaded" });
+    const adapter = new WxSiteAdapter();
+    const outcome = await adapter.extractChapterContent(
+      page,
+      `${baseUrl}/novel/modern-wx-meta/pw-chapter-1`,
+      {
+        chapterId: "ch0001",
+        fallbackTitle: chapters[0].title,
+        logger,
+      },
+    );
+    assert.equal(outcome.status, "ok");
+    assert.equal(outcome.title, "Chapter 1");
+    assert.ok(outcome.markdown.startsWith("# Chapter 1\n"));
+    assert.ok(!outcome.markdown.includes("Related Novels"));
+  });
+
+  it("releases TOC DOM to about:blank, resets chapter tab periodically, and recycles reactively on memory pressure", async () => {
+    const context = browserManager.getContext()!;
+    const page = context.pages()[0];
+    const ebooksDir = path.join(tmpDir, "ram-ebooks");
+
+    // 1) Lightweight tab reset (tabRecycleEveryChapters=1) with low memory -> 0 full browser recycles
+    let recycledLow = 0;
+    let closedTabsLow = 0;
+    const origNewPage = context.newPage.bind(context);
+    context.newPage = async () => {
+      const tab = await origNewPage();
+      tab.once("close", () => {
+        closedTabsLow += 1;
+      });
+      return tab;
+    };
+
+    try {
+      const lowRes = await scrapeBookToMarkdown(page, context, {
+        bookUrl: `${baseUrl}/novel/scrape-novel`,
+        wxSiteUrl: baseUrl,
+        ebooksDir: path.join(ebooksDir, "low"),
+        chapterDelayMinMs: 0,
+        chapterDelayMaxMs: 0,
+        recycleEveryChapters: 100,
+        tabRecycleEveryChapters: 1,
+        readMemorySnapshot: async () => ({
+          usedBytes: 500,
+          workingSetBytes: 400,
+          limitBytes: 4000,
+          ratio: 0.1,
+          source: "cgroup-v2",
+        }),
+        onRecycleBrowser: async () => {
+          recycledLow += 1;
+          return { context, page };
+        },
+        logger,
+      });
+      assert.equal(page.url(), "about:blank");
+      assert.equal(lowRes.scrapedCount, 2);
+      assert.equal(recycledLow, 0);
+      assert.ok(closedTabsLow >= 2, `Expected chapter tab to be closed/reset, got ${closedTabsLow}`);
+    } finally {
+      context.newPage = origNewPage;
+    }
+
+    // 2) High memory pressure triggers reactive recycle even when recycleEveryChapters is 100
+    let recycledHigh = 0;
+    let reads = 0;
+    const highRes = await scrapeBookToMarkdown(page, context, {
+      bookUrl: `${baseUrl}/novel/scrape-novel`,
+      wxSiteUrl: baseUrl,
+      ebooksDir: path.join(ebooksDir, "high"),
+      chapterDelayMinMs: 0,
+      chapterDelayMaxMs: 0,
+      recycleEveryChapters: 100,
+      memoryRecycleRatio: 0.7,
+      readMemorySnapshot: async () => {
+        reads += 1;
+        // Pressure spike right before chapter 2, then healthy afterwards
+        const ratio = reads === 1 ? 0.85 : 0.25;
+        return {
+          usedBytes: Math.round(4000 * ratio),
+          workingSetBytes: Math.round(4000 * ratio),
+          limitBytes: 4000,
+          ratio,
+          source: "cgroup-v2",
+        };
+      },
+      onRecycleBrowser: async () => {
+        recycledHigh += 1;
+        return { context, page };
+      },
+      logger,
+    });
+    assert.equal(page.url(), "about:blank");
+    assert.equal(highRes.scrapedCount, 2);
+    assert.equal(recycledHigh, 1);
   });
 });

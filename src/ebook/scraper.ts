@@ -24,6 +24,7 @@ import {
   guardAgainstHumanChallenge,
   WxSessionError,
 } from "../auth.js";
+import { evaluateMemoryPressure, formatMemoryLogData } from "../memory.js";
 import { resolveSiteAdapter } from "../sites/registry.js";
 import { WxSiteAdapter } from "../sites/wx.js";
 import { extractBookSlug } from "../wx/bookPage.js";
@@ -135,8 +136,15 @@ export async function scrapeBookToMarkdown(
     effectiveDelayMin,
     options.chapterDelayMaxMs ?? adapter.defaultPacing.chapterDelayMaxMs,
   );
-  const recycleEveryChapters =
-    options.recycleEveryChapters ?? adapter.defaultPacing.recycleEveryChapters;
+  const recycleEveryChapters = Math.max(
+    1,
+    options.recycleEveryChapters ?? adapter.defaultPacing.recycleEveryChapters,
+  );
+  const tabRecycleEveryChapters = Math.max(
+    1,
+    options.tabRecycleEveryChapters ??
+      Math.min(10, Math.max(1, Math.floor(recycleEveryChapters / 2))),
+  );
   const flushThreshold = Math.max(1, manifestFlushEvery);
 
   const slug = options.slugOverride
@@ -264,6 +272,11 @@ export async function scrapeBookToMarkdown(
   });
   const readableChapters = listedChapters.filter((ch) => ch.isReadable);
 
+  // Release the TOC DOM (often thousands of nodes) while chapter scraping runs in its own tab
+  if (!page.isClosed()) {
+    await page.goto("about:blank", { waitUntil: "commit" }).catch(() => undefined);
+  }
+
   const byUrl = new Map<string, ChapterManifestEntry>();
   if (existingManifest) {
     for (const entry of existingManifest.chapters) {
@@ -311,7 +324,8 @@ export async function scrapeBookToMarkdown(
   };
 
   let scrapedCount = 0;
-  let lastRecycledAtCount = 0;
+  let visitedSinceRecycle = 0;
+  let visitedSinceTabReset = 0;
   let skippedCount = 0;
   let lockedCount = 0;
   let errorCount = 0;
@@ -382,6 +396,78 @@ export async function scrapeBookToMarkdown(
         );
         scrapedCount += 1;
         continue;
+      }
+
+      // Proactive/reactive RAM purge before navigating to the next chapter
+      if (visitedSinceRecycle > 0 && onRecycleBrowser) {
+        const hitChapterInterval = visitedSinceRecycle >= recycleEveryChapters;
+        const memDecision = await evaluateMemoryPressure(
+          {
+            maxRatio: options.memoryRecycleRatio,
+            maxBytes: options.memoryRecycleMaxBytes,
+          },
+          options.readMemorySnapshot,
+        );
+        if (hitChapterInterval || memDecision.shouldRecycle) {
+          const reason = memDecision.shouldRecycle
+            ? "memory_pressure"
+            : "chapter_interval";
+          logger?.info(
+            "EBOOK_BROWSER_RECYCLE",
+            `Recycling browser before chapter ${ch.index} (reason=${reason}, visited=${visitedSinceRecycle}, scraped=${scrapedCount})`,
+            {
+              data: {
+                reason,
+                visited_since_recycle: visitedSinceRecycle,
+                scraped_count: scrapedCount,
+                ...formatMemoryLogData(memDecision.snapshot),
+              },
+            },
+          );
+          await flushManifestIfNeeded(true);
+          if (saveCookiesFile && logger) {
+            await saveCookiesToFile(activeContext, saveCookiesFile, logger, {
+              mergeWithExisting: true,
+              pruneExpired: true,
+              ownerUid: cookieOwnerUid,
+              ownerGid: cookieOwnerGid,
+            }).catch(() => undefined);
+          }
+          await closeChapterPage();
+          const recycled = await onRecycleBrowser();
+          if (recycled?.context) {
+            activeContext = recycled.context;
+          }
+          visitedSinceRecycle = 0;
+          visitedSinceTabReset = 0;
+        } else if (visitedSinceTabReset >= tabRecycleEveryChapters) {
+          await closeChapterPage();
+          visitedSinceTabReset = 0;
+          logger?.debug(
+            "EBOOK_TAB_RECYCLE",
+            `Closed chapter tab before chapter ${ch.index} to free renderer memory`,
+            {
+              data: {
+                visited_since_recycle: visitedSinceRecycle,
+                tab_recycle_every: tabRecycleEveryChapters,
+                ...formatMemoryLogData(memDecision.snapshot),
+              },
+            },
+          );
+        }
+      } else if (visitedSinceTabReset >= tabRecycleEveryChapters) {
+        await closeChapterPage();
+        visitedSinceTabReset = 0;
+        logger?.debug(
+          "EBOOK_TAB_RECYCLE",
+          `Closed chapter tab before chapter ${ch.index} to free renderer memory`,
+          {
+            data: {
+              visited_since_recycle: visitedSinceRecycle,
+              tab_recycle_every: tabRecycleEveryChapters,
+            },
+          },
+        );
       }
 
       try {
@@ -501,45 +587,25 @@ export async function scrapeBookToMarkdown(
         logger?.error("EBOOK_CHAPTER_ERROR", `Failed to scrape chapter ${ch.index}: ${message}`, {
           url: ch.url,
         });
+        await closeChapterPage();
+        visitedSinceTabReset = 0;
       }
 
+      visitedSinceRecycle += 1;
+      if (getOpenChapterPage()) {
+        visitedSinceTabReset += 1;
+      }
+
+      const openTab = getOpenChapterPage();
       if (
-        scrapedCount > 0 &&
-        scrapedCount !== lastRecycledAtCount &&
-        scrapedCount % recycleEveryChapters === 0 &&
-        onRecycleBrowser
+        humanizer &&
+        adapter.defaultPacing.simulateReadingScroll &&
+        openTab
       ) {
-        lastRecycledAtCount = scrapedCount;
-        logger?.info(
-          "EBOOK_BROWSER_RECYCLE",
-          `Recycling browser after ${scrapedCount} scraped chapter(s)`,
-        );
-        await flushManifestIfNeeded(true);
-        if (saveCookiesFile && logger) {
-          await saveCookiesToFile(activeContext, saveCookiesFile, logger, {
-            mergeWithExisting: true,
-            pruneExpired: true,
-            ownerUid: cookieOwnerUid,
-            ownerGid: cookieOwnerGid,
-          }).catch(() => undefined);
-        }
-        await closeChapterPage();
-        const recycled = await onRecycleBrowser();
-        if (recycled?.context) {
-          activeContext = recycled.context;
-        }
-      } else {
-        const openTab = getOpenChapterPage();
-        if (
-          humanizer &&
-          adapter.defaultPacing.simulateReadingScroll &&
-          openTab
-        ) {
-          await humanizer.simulateReading(openTab);
-        }
-        if (humanizer && effectiveDelayMax > 0) {
-          await humanizer.delay(effectiveDelayMin, effectiveDelayMax);
-        }
+        await humanizer.simulateReading(openTab);
+      }
+      if (humanizer && effectiveDelayMax > 0) {
+        await humanizer.delay(effectiveDelayMin, effectiveDelayMax);
       }
     }
   } finally {

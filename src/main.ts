@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  StructuredLogger,
   buildRuntimeLogData,
+  createRunId,
   isDirectExecution,
   saveCookiesToFile,
   withStealthBrowserSession,
@@ -17,6 +19,7 @@ import {
   type NovelSourceConfig,
 } from "./config.js";
 import { compileBookBySlug, scrapeBookToMarkdown } from "./ebook/index.js";
+import { evaluateMemoryPressure, formatMemoryLogData } from "./memory.js";
 import { sendRunSummaryWebhook } from "./notify.js";
 import { checkin, checkout } from "./reward.js";
 import { resolveSiteAdapter } from "./sites/registry.js";
@@ -51,16 +54,39 @@ export async function main(): Promise<void> {
             }).capabilities.requiresAuth,
         )));
 
+  const runId = createRunId();
+  const logger = new StructuredLogger({
+    runId,
+    artifactsDir: runtime.artifactsDir,
+    logLevel: runtime.logLevel,
+  });
+  const memoryRecycleMaxBytes =
+    runtime.browserMemoryRecycleMb !== undefined
+      ? runtime.browserMemoryRecycleMb * 1024 * 1024
+      : undefined;
+
+  const runStartedAt = Date.now();
+  const bookErrors: Array<{ url: string; message: string }> = [];
+  const ebookErrors: Array<{ url: string; message: string }> = [];
+  const booksToBuild: Array<{ slug: string; url: string; lang: string }> = [];
+  let unlockedTotal = 0;
+  let rewardsClaimedTotal = 0;
+  let chaptersScrapedTotal = 0;
+  let epubsBuilt = 0;
+  let lastUrl: string | undefined = wxSiteUrl;
+
   await withStealthBrowserSession(
     {
       runtime,
+      runId,
+      logger,
       secrets: [process.env.USER_WX, process.env.PASSWORD_WX],
       applyJitter: true,
       loadCookies: true,
       runSannysoftOnStart: false,
     },
     async (session) => {
-      const { logger, diagnostics, humanizer } = session;
+      const { diagnostics, humanizer } = session;
 
       logger.event({
         step: "RUN_START",
@@ -74,6 +100,10 @@ export async function main(): Promise<void> {
           novel_count: activeNovels.length,
           requires_wx_auth: needsWxAuth,
           recycle_every_books: runtime.recycleEveryBooks,
+          browser_memory_recycle_ratio: runtime.browserMemoryRecycleRatio,
+          ...(runtime.browserMemoryRecycleMb !== undefined
+            ? { browser_memory_recycle_mb: runtime.browserMemoryRecycleMb }
+            : {}),
           ebook_enabled: runtime.ebookEnabled,
           ebook_engine: runtime.ebookEngine,
           ebook_adapter: runtime.ebookAdapter,
@@ -81,12 +111,7 @@ export async function main(): Promise<void> {
         }),
       });
 
-      const runStartedAt = Date.now();
-      const bookErrors: Array<{ url: string; message: string }> = [];
       const completedDuringRun = new Set<string>();
-      let unlockedTotal = 0;
-      let rewardsClaimedTotal = 0;
-      let chaptersScrapedTotal = 0;
 
       const challengeOpts = {
         diagnostics,
@@ -160,12 +185,25 @@ export async function main(): Promise<void> {
               });
             }
 
-            if (
-              (i + 1) % runtime.recycleEveryBooks === 0 &&
-              i < config.unlock.length - 1
-            ) {
-              await session.recycle();
-              await session.restoreSessionCookies();
+            if (i < config.unlock.length - 1) {
+              const hitBookInterval = (i + 1) % runtime.recycleEveryBooks === 0;
+              const memDecision = hitBookInterval
+                ? null
+                : await evaluateMemoryPressure({
+                    maxRatio: runtime.browserMemoryRecycleRatio,
+                    maxBytes: memoryRecycleMaxBytes,
+                  });
+              if (hitBookInterval || memDecision?.shouldRecycle) {
+                if (memDecision?.shouldRecycle) {
+                  logger.info(
+                    "BROWSER_RECYCLE_MEMORY",
+                    `Recycling Chrome after book ${i + 1} due to memory pressure`,
+                    { data: formatMemoryLogData(memDecision.snapshot) },
+                  );
+                }
+                await session.recycle();
+                await session.restoreSessionCookies();
+              }
             }
           }
 
@@ -191,10 +229,8 @@ export async function main(): Promise<void> {
         }
       }
 
-      // Multi-site eBook scraping & EPUB3 compilation pipeline (driven by `novels`)
-      const ebookErrors: Array<{ url: string; message: string }> = [];
-      let epubsBuilt = 0;
-
+      // Multi-site eBook scraping pipeline (driven by `novels`).
+      // EPUB compilation runs after withStealthBrowserSession exits so Chrome RAM is 100% freed first.
       if (runtime.ebookEnabled) {
         const ebookTargets = new Map<string, NovelSourceConfig>();
 
@@ -207,7 +243,27 @@ export async function main(): Promise<void> {
           ebookTargets.set(novel.url, novel);
         }
 
+        if (needsWxAuth && config.unlock.length > 0 && ebookTargets.size > 0) {
+          logger.info(
+            "BROWSER_RECYCLE_PHASE",
+            "Recycling Chrome before starting eBook scraping phase",
+          );
+          await session.recycle();
+          await session.restoreSessionCookies();
+        }
+
+        let prevNovelVisitedChapters = false;
         for (const target of ebookTargets.values()) {
+          if (prevNovelVisitedChapters) {
+            logger.info(
+              "BROWSER_RECYCLE_NOVEL",
+              `Recycling Chrome before scraping "${target.url}"`,
+            );
+            await session.recycle();
+            await session.restoreSessionCookies();
+            prevNovelVisitedChapters = false;
+          }
+
           try {
             const scraped = await scrapeBookToMarkdown(
               session.page,
@@ -224,6 +280,8 @@ export async function main(): Promise<void> {
                 endChapter: target.endChapter,
                 maxChapters: target.maxChapters ?? runtime.ebookMaxChaptersPerRun,
                 recycleEveryChapters: runtime.ebookRecycleEveryChapters,
+                memoryRecycleRatio: runtime.browserMemoryRecycleRatio,
+                memoryRecycleMaxBytes,
                 manifestFlushEvery: runtime.ebookManifestFlushEvery,
                 chapterDelayMinMs:
                   target.chapterDelayMinMs ?? runtime.ebookChapterDelayMinMs,
@@ -242,20 +300,19 @@ export async function main(): Promise<void> {
               },
             );
             chaptersScrapedTotal += scraped.scrapedCount;
+            prevNovelVisitedChapters =
+              scraped.scrapedCount + scraped.lockedCount + scraped.errorCount > 0;
 
             if (!runtime.wxDryRun) {
-              const built = await compileBookBySlug(runtime.ebookDir, scraped.slug, {
-                engine: runtime.ebookEngine,
-                force: runtime.ebookForceRebuild,
+              booksToBuild.push({
+                slug: scraped.slug,
+                url: target.url,
                 lang: target.lang ?? runtime.ebookLang,
-                logger,
               });
-              if (!built.skipped) {
-                epubsBuilt += 1;
-              }
             }
           } catch (error) {
             session.markError();
+            prevNovelVisitedChapters = true;
             const message = error instanceof Error ? error.message : String(error);
             ebookErrors.push({ url: target.url, message });
             logger.error("EBOOK_PIPELINE_ERROR", message, { url: target.url });
@@ -295,53 +352,74 @@ export async function main(): Promise<void> {
         });
       }
 
-      const totalErrors = bookErrors.length + ebookErrors.length;
-      const durationMs = Date.now() - runStartedAt;
-      logger.event({
-        step: "RUN_COMPLETE",
-        status: totalErrors > 0 ? "WARN" : "SUCCESS",
-        url: session.page.url(),
-        message:
-          totalErrors > 0
-            ? `automate-wx run completed with ${totalErrors} error(s)`
-            : "automate-wx run completed successfully",
-        data: {
-          duration_ms: durationMs,
-          unlocked_total: unlockedTotal,
-          rewards_claimed_total: rewardsClaimedTotal,
-          chapters_scraped_total: chaptersScrapedTotal,
-          epubs_built: epubsBuilt,
-          book_errors: bookErrors,
-          ebook_errors: ebookErrors,
-        },
-      });
-
-      if (runtime.runSummaryWebhookUrl) {
-        await sendRunSummaryWebhook(
-          runtime.runSummaryWebhookUrl,
-          {
-            version,
-            dryRun: runtime.wxDryRun,
-            durationMs,
-            unlockedTotal,
-            chaptersScrapedTotal,
-            epubsBuilt,
-            bookErrors,
-            ebookErrors,
-          },
-          logger,
-        );
-      }
-
-      if (totalErrors > 0) {
-        throw new Error(
-          `automate-wx completed with ${totalErrors} error(s): ${[...bookErrors, ...ebookErrors]
-            .map((e) => `${e.url}: ${e.message}`)
-            .join(" | ")}`,
-        );
-      }
+      lastUrl = session.page.url();
     },
   );
+
+  // Compile EPUBs after Chrome has completely exited to avoid peak RAM overlap
+  for (const book of booksToBuild) {
+    try {
+      const built = await compileBookBySlug(runtime.ebookDir, book.slug, {
+        engine: runtime.ebookEngine,
+        force: runtime.ebookForceRebuild,
+        lang: book.lang,
+        logger,
+      });
+      if (!built.skipped) {
+        epubsBuilt += 1;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      ebookErrors.push({ url: book.url, message });
+      logger.error("EBOOK_PIPELINE_ERROR", message, { url: book.url });
+    }
+  }
+
+  const totalErrors = bookErrors.length + ebookErrors.length;
+  const durationMs = Date.now() - runStartedAt;
+  logger.event({
+    step: "RUN_COMPLETE",
+    status: totalErrors > 0 ? "WARN" : "SUCCESS",
+    url: lastUrl,
+    message:
+      totalErrors > 0
+        ? `automate-wx run completed with ${totalErrors} error(s)`
+        : "automate-wx run completed successfully",
+    data: {
+      duration_ms: durationMs,
+      unlocked_total: unlockedTotal,
+      rewards_claimed_total: rewardsClaimedTotal,
+      chapters_scraped_total: chaptersScrapedTotal,
+      epubs_built: epubsBuilt,
+      book_errors: bookErrors,
+      ebook_errors: ebookErrors,
+    },
+  });
+
+  if (runtime.runSummaryWebhookUrl) {
+    await sendRunSummaryWebhook(
+      runtime.runSummaryWebhookUrl,
+      {
+        version,
+        dryRun: runtime.wxDryRun,
+        durationMs,
+        unlockedTotal,
+        chaptersScrapedTotal,
+        epubsBuilt,
+        bookErrors,
+        ebookErrors,
+      },
+      logger,
+    );
+  }
+
+  if (totalErrors > 0) {
+    throw new Error(
+      `automate-wx completed with ${totalErrors} error(s): ${[...bookErrors, ...ebookErrors]
+        .map((e) => `${e.url}: ${e.message}`)
+        .join(" | ")}`,
+    );
+  }
 }
 
 if (isDirectExecution(import.meta.url)) {

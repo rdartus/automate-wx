@@ -345,14 +345,29 @@ export async function runEbookCli(
     return resolved.capabilities.requiresAuth;
   });
 
+  const runId = createRunId();
+  const logger = new StructuredLogger({
+    runId,
+    artifactsDir: runtime.artifactsDir,
+    logLevel: runtime.logLevel,
+  });
+  const memoryRecycleMaxBytes =
+    runtime.browserMemoryRecycleMb !== undefined
+      ? runtime.browserMemoryRecycleMb * 1024 * 1024
+      : undefined;
+  const errors: Array<{ url: string; message: string }> = [];
+  const booksToBuild: Array<{ slug: string; url: string; lang: string }> = [];
+
   await withStealthBrowserSession(
     {
       runtime,
+      runId,
+      logger,
       secrets: [process.env.USER_WX, process.env.PASSWORD_WX],
       loadCookies: true,
     },
     async (session) => {
-      session.logger.event({
+      logger.event({
         step: "RUN_START",
         status: "START",
         message: `Starting ebook-cli ${command}`,
@@ -364,6 +379,10 @@ export async function runEbookCli(
             command,
             target_count: targets.length,
             requires_wx_auth: requiresWxAuth,
+            browser_memory_recycle_ratio: runtime.browserMemoryRecycleRatio,
+            ...(runtime.browserMemoryRecycleMb !== undefined
+              ? { browser_memory_recycle_mb: runtime.browserMemoryRecycleMb }
+              : {}),
             ebook_engine: engine,
             ebook_dir: ebooksDir,
           },
@@ -373,11 +392,11 @@ export async function runEbookCli(
       if (requiresWxAuth) {
         if (!wxSiteUrl) {
           throw new Error(
-            "WX target requires a resolvable WX origin (set WX_SITE_URL or use a wx.example.com URL).",
+            "WX target requires a resolvable WX origin (set WX_SITE_URL or configure unlock/adapter: \"wx\").",
           );
         }
         await login(session.page, session.context, wxSiteUrl, {
-          logger: session.logger,
+          logger,
           humanizer: session.humanizer,
           diagnostics: session.diagnostics,
           humanIntervention: session.humanIntervention,
@@ -389,9 +408,18 @@ export async function runEbookCli(
         });
       }
 
-      const errors: Array<{ url: string; message: string }> = [];
-
+      let prevNovelVisitedChapters = false;
       for (const target of targets) {
+        if (prevNovelVisitedChapters) {
+          logger.info(
+            "BROWSER_RECYCLE_NOVEL",
+            `Recycling Chrome before scraping "${target.url}"`,
+          );
+          await session.recycle();
+          await session.restoreSessionCookies();
+          prevNovelVisitedChapters = false;
+        }
+
         const effective = resolveTargetScrapeOptions(
           target,
           cliOverrides,
@@ -413,12 +441,14 @@ export async function runEbookCli(
               endChapter: effective.endChapter,
               maxChapters: effective.maxChapters,
               recycleEveryChapters: runtime.ebookRecycleEveryChapters,
+              memoryRecycleRatio: runtime.browserMemoryRecycleRatio,
+              memoryRecycleMaxBytes,
               manifestFlushEvery: runtime.ebookManifestFlushEvery,
               chapterDelayMinMs: effective.chapterDelayMinMs,
               chapterDelayMaxMs: effective.chapterDelayMaxMs,
               includeImages: effective.includeImages,
               dryRun,
-              logger: session.logger,
+              logger,
               humanizer: session.humanizer,
               diagnostics: session.diagnostics,
               humanIntervention: session.humanIntervention,
@@ -438,17 +468,15 @@ export async function runEbookCli(
           process.stdout.write(
             `[SCRAPED] ${scraped.slug} (${scraped.adapter}): +${scraped.scrapedCount}, skipped=${scraped.skippedCount}, locked=${scraped.lockedCount}, errors=${scraped.errorCount}\n`,
           );
+          prevNovelVisitedChapters =
+            scraped.scrapedCount + scraped.lockedCount + scraped.errorCount > 0;
 
           if (command === "sync" && !dryRun) {
-            const built = await compileBookBySlug(ebooksDir, scraped.slug, {
-              engine,
-              force,
+            booksToBuild.push({
+              slug: scraped.slug,
+              url: target.url,
               lang: target.lang ?? runtime.ebookLang,
-              logger: session.logger,
             });
-            process.stdout.write(
-              `[${built.skipped ? "SKIP" : "BUILT"}] ${built.slug} -> ${built.epubPath} (${built.engine}, ${built.chapterCount} ch, ${built.sizeBytes} bytes)\n`,
-            );
           }
 
           if (scraped.errorCount > 0) {
@@ -459,6 +487,7 @@ export async function runEbookCli(
           }
         } catch (error) {
           session.markError();
+          prevNovelVisitedChapters = true;
           const message = error instanceof Error ? error.message : String(error);
           errors.push({ url: target.url, message });
           const safeLabel = target.slug || extractBookSlug(target.url);
@@ -466,7 +495,7 @@ export async function runEbookCli(
             session.page,
             `ebook_err_${safeLabel}`,
           );
-          session.logger.error("EBOOK_CLI_ERROR", message, {
+          logger.error("EBOOK_CLI_ERROR", message, {
             url: target.url,
             artifacts,
           });
@@ -477,7 +506,7 @@ export async function runEbookCli(
         await saveCookiesToFile(
           session.context,
           runtime.sessionCookiesFile,
-          session.logger,
+          logger,
           {
             mergeWithExisting: true,
             pruneExpired: true,
@@ -486,14 +515,36 @@ export async function runEbookCli(
           },
         ).catch(() => undefined);
       }
-
-      if (errors.length > 0) {
-        throw new Error(
-          `ebook-cli ${command} finished with ${errors.length} error(s): ${errors.map((e) => `${e.url}: ${e.message}`).join(" | ")}`,
-        );
-      }
     },
   );
+
+  // Compile EPUBs after Chrome has completely exited to avoid peak RAM overlap
+  for (const book of booksToBuild) {
+    try {
+      const built = await compileBookBySlug(ebooksDir, book.slug, {
+        engine,
+        force,
+        lang: book.lang,
+        logger,
+      });
+      process.stdout.write(
+        `[${built.skipped ? "SKIP" : "BUILT"}] ${built.slug} -> ${built.epubPath} (${built.engine}, ${built.chapterCount} ch, ${built.sizeBytes} bytes)\n`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push({ url: book.url, message });
+      logger.error("EBOOK_CLI_BUILD_ERROR", message, {
+        url: book.url,
+        data: { slug: book.slug },
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(
+      `ebook-cli ${command} finished with ${errors.length} error(s): ${errors.map((e) => `${e.url}: ${e.message}`).join(" | ")}`,
+    );
+  }
 }
 
 if (isDirectExecution(import.meta.url)) {

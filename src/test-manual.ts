@@ -23,7 +23,7 @@ async function runManualDebug(): Promise<void> {
   const siteUrl = resolveWxSiteUrl(config);
   if (!siteUrl) {
     throw new Error(
-      "Could not resolve WX site URL (add a WX URL in unlock/novels or set WX_SITE_URL)",
+      "Could not resolve WX site URL (add a URL in unlock, use adapter \"wx\", or set WX_SITE_URL)",
     );
   }
 

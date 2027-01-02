@@ -42,7 +42,6 @@ export const WX_BOOK_SELECTORS = {
     '[class*="author"]',
   ],
   cover: [
-    { css: 'img[src^="https://cdn.wx.example.com/images/covers/"]' },
     { css: 'img[src*="/covers/"]' },
     { css: 'meta[property="og:image"]' },
   ] as SelectorChain,
@@ -56,10 +55,13 @@ export const WX_CHAPTER_SELECTORS = {
     { css: "main article" },
   ] as SelectorChain,
   title: [
+    { css: 'h4[data-testid="heading"] [data-testid="title"]' },
+    { css: 'h4[data-testid="heading"]' },
+    { css: '[data-testid="heading"] [data-testid="title"]' },
+    { css: '[class*="chapter-title"]' },
     { css: "h1" },
     { css: "h2" },
     { css: "h4" },
-    { css: '[class*="chapter-title"]' },
   ] as SelectorChain,
   paywallIndicators: [
     { testId: "lock-icon" },

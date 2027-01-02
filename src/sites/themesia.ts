@@ -6,7 +6,11 @@ import {
 } from "@rdartus/patchright-kit";
 import type { BookMetadata } from "../ebook/types.js";
 import { htmlToMarkdown } from "../markdown/htmlToMarkdown.js";
-import { downloadBookCover, extractBookSlug } from "../wx/bookPage.js";
+import {
+  clickAccordionTriggerHumanized,
+  downloadBookCover,
+  extractBookSlug,
+} from "../wx/bookPage.js";
 import { downloadChapterImages } from "./assets.js";
 import type {
   ChapterExtractionOutcome,
@@ -202,7 +206,7 @@ export class ThemesiaSiteAdapter implements SiteAdapter {
     chapterDelayMaxMs: 5_500,
     bookPageDelayMinMs: 1_500,
     bookPageDelayMaxMs: 3_000,
-    recycleEveryChapters: 40,
+    recycleEveryChapters: 25,
     simulateReadingScroll: true,
   };
 
@@ -352,8 +356,14 @@ export class ThemesiaSiteAdapter implements SiteAdapter {
     if (rawItems.length === 0) {
       const toggles = page.locator(".ts-chl-collapsible");
       const count = await toggles.count();
-      for (let i = 0; i < count; i += 1) {
-        await toggles.nth(i).click().catch(() => undefined);
+      for (let i = count - 1; i >= 0; i -= 1) {
+        await clickAccordionTriggerHumanized(page, toggles.nth(i), {
+          humanizer: options.humanizer,
+          logger: options.logger,
+        }).catch(() => undefined);
+        if (options.humanizer) {
+          await options.humanizer.delay(120, 260);
+        }
       }
       if (count > 0) {
         await page.waitForTimeout(400);

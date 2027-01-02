@@ -46,6 +46,8 @@ export function computeContentSha256(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
+export const EPUB_INPUT_HASH_VERSION = 2;
+
 export function computeEpubInputHash(input: {
   metadataYaml: string;
   css: string;
@@ -54,6 +56,7 @@ export function computeEpubInputHash(input: {
   assets?: readonly { relativePath: string; bytes: Uint8Array }[];
 }): string {
   const hash = createHash("sha256");
+  hash.update(`builder-version:${EPUB_INPUT_HASH_VERSION}\n`);
   hash.update("metadata:\n");
   hash.update(input.metadataYaml);
   hash.update("\ncss:\n");

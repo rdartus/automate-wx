@@ -7,6 +7,7 @@ import {
   type CoreRuntimeConfig,
 } from "@rdartus/patchright-kit";
 import type { EpubEngineType } from "./ebook/types.js";
+import { DEFAULT_MEMORY_RECYCLE_RATIO } from "./memory.js";
 import { parseSiteAdapterChoice, resolveSiteAdapter } from "./sites/registry.js";
 import type { CustomSiteSelectors, SiteAdapterChoice } from "./sites/types.js";
 
@@ -40,6 +41,8 @@ export interface WxRuntimeConfig extends CoreRuntimeConfig {
    */
   wxDryRun: boolean;
   recycleEveryBooks: number;
+  browserMemoryRecycleRatio: number;
+  browserMemoryRecycleMb?: number;
   saveSessionCookies: boolean;
   /** Enabled by default; having active entries in `novels` triggers the eBook pipeline */
   ebookEnabled: boolean;
@@ -296,6 +299,40 @@ function validateNovelSource(raw: unknown, idx: number): NovelSourceConfig {
   };
 }
 
+export function parseMemoryRecycleRatio(value: string | undefined): number {
+  if (!value || value.trim() === "") {
+    return DEFAULT_MEMORY_RECYCLE_RATIO;
+  }
+  const parsed = Number.parseFloat(value.trim());
+  if (!Number.isFinite(parsed)) {
+    throw new Error(
+      `Invalid BROWSER_MEMORY_RECYCLE_RATIO "${value}" (expected 0 or a number between 0.3 and 0.95)`,
+    );
+  }
+  if (parsed === 0) {
+    return 0;
+  }
+  if (parsed < 0.3 || parsed > 0.95) {
+    throw new Error(
+      `Invalid BROWSER_MEMORY_RECYCLE_RATIO "${value}" (expected 0 or a number between 0.3 and 0.95)`,
+    );
+  }
+  return parsed;
+}
+
+export function parseMemoryRecycleMb(value: string | undefined): number | undefined {
+  if (!value || value.trim() === "") {
+    return undefined;
+  }
+  const parsed = Number.parseInt(value.trim(), 10);
+  if (!/^\d+$/.test(value.trim()) || !Number.isInteger(parsed) || parsed < 256) {
+    throw new Error(
+      `Invalid BROWSER_MEMORY_RECYCLE_MB "${value}" (expected integer >= 256)`,
+    );
+  }
+  return parsed;
+}
+
 export function parseEpubEngineType(value: string | undefined): EpubEngineType {
   if (!value || value.trim() === "") {
     return "auto";
@@ -436,6 +473,13 @@ export function loadWxRuntimeConfig(
     ? assertHttpUrl(webhookRaw, "RUN_SUMMARY_WEBHOOK_URL")
     : undefined;
 
+  const browserMemoryRecycleRatio = parseMemoryRecycleRatio(
+    env.BROWSER_MEMORY_RECYCLE_RATIO,
+  );
+  const browserMemoryRecycleMb = parseMemoryRecycleMb(
+    env.BROWSER_MEMORY_RECYCLE_MB,
+  );
+
   return {
     ...core,
     wxDryRun: parseBooleanEnv(env.DRY_RUN, false),
@@ -444,6 +488,10 @@ export function loadWxRuntimeConfig(
       10,
       "RECYCLE_EVERY",
     ),
+    browserMemoryRecycleRatio,
+    ...(browserMemoryRecycleMb !== undefined
+      ? { browserMemoryRecycleMb }
+      : {}),
     saveSessionCookies: parseBooleanEnv(env.SAVE_SESSION_COOKIES, true),
     ebookEnabled: parseBooleanEnv(env.EBOOK_ENABLED, true),
     ebookDir: env.EBOOK_DIR?.trim() || "./ebooks",

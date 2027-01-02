@@ -14,8 +14,20 @@ import {
 describe("multi-site adapter registry", () => {
   it("resolves adapters automatically and respects explicit overrides", () => {
     assert.equal(
-      resolveSiteAdapter("https://wx.example.com/novel/demo").id,
+      resolveSiteAdapter("https://wx.example.com/novel/demo", {
+        wxSiteUrl: "https://wx.example.com/",
+      }).id,
       "wx",
+    );
+    assert.equal(
+      resolveSiteAdapter("https://wx.example.com/novel/demo", {
+        adapter: "wx",
+      }).id,
+      "wx",
+    );
+    assert.equal(
+      resolveSiteAdapter("https://wx.example.com/novel/demo").id,
+      "generic",
     );
     assert.equal(
       resolveSiteAdapter("https://lightnovelworld.net/novel/shadow-slave/").id,

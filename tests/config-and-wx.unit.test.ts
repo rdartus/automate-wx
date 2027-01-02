@@ -21,11 +21,15 @@ describe("automate-wx config validation & runtime", () => {
     assert.equal(defaults.ebookAdapter, "auto");
     assert.equal(defaults.ebookDir, "./ebooks");
     assert.equal(defaults.recycleEveryBooks, 10);
+    assert.equal(defaults.browserMemoryRecycleRatio, 0.7);
+    assert.equal(defaults.browserMemoryRecycleMb, undefined);
     assert.equal(defaults.ebookManifestFlushEvery, 10);
     assert.equal(defaults.runSummaryWebhookUrl, undefined);
 
     const custom = loadWxRuntimeConfig({
       DRY_RUN: "true",
+      BROWSER_MEMORY_RECYCLE_RATIO: "0.8",
+      BROWSER_MEMORY_RECYCLE_MB: "2048",
       EBOOK_ENABLED: "false",
       EBOOK_ENGINE: "native",
       EBOOK_ADAPTER: "themesia",
@@ -38,6 +42,8 @@ describe("automate-wx config validation & runtime", () => {
       RUN_SUMMARY_WEBHOOK_URL: "https://hooks.example.com/notify",
     });
     assert.equal(custom.wxDryRun, true);
+    assert.equal(custom.browserMemoryRecycleRatio, 0.8);
+    assert.equal(custom.browserMemoryRecycleMb, 2048);
     assert.equal(custom.ebookEnabled, false);
     assert.equal(custom.ebookEngine, "native");
     assert.equal(custom.ebookAdapter, "themesia");
@@ -48,6 +54,19 @@ describe("automate-wx config validation & runtime", () => {
     assert.equal(custom.ebookManifestFlushEvery, 5);
     assert.equal(custom.ebookLang, "fr");
     assert.equal(custom.runSummaryWebhookUrl, "https://hooks.example.com/notify");
+    assert.equal(
+      loadWxRuntimeConfig({ BROWSER_MEMORY_RECYCLE_RATIO: "0" }).browserMemoryRecycleRatio,
+      0,
+    );
+    assert.throws(() =>
+      loadWxRuntimeConfig({ BROWSER_MEMORY_RECYCLE_RATIO: "0.1" }),
+    );
+    assert.throws(() =>
+      loadWxRuntimeConfig({ BROWSER_MEMORY_RECYCLE_RATIO: "1.2" }),
+    );
+    assert.throws(() =>
+      loadWxRuntimeConfig({ BROWSER_MEMORY_RECYCLE_MB: "100" }),
+    );
     assert.throws(() =>
       loadWxRuntimeConfig({ RUN_SUMMARY_WEBHOOK_URL: "ftp://invalid.example" }),
     );
@@ -162,7 +181,7 @@ describe("automate-wx config validation & runtime", () => {
     );
     assert.equal(
       resolveWxSiteUrl(
-        { unlock: [], novels: [{ url: "https://wx.example.com/novel/b" }] },
+        { unlock: [], novels: [{ url: "https://wx.example.com/novel/b", adapter: "wx" }] },
         {},
       ),
       "https://wx.example.com/",

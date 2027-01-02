@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Page } from "patchright";
+import type { Locator, Page } from "patchright";
 import {
   findFirstVisible,
   waitForDomStable,
@@ -70,12 +70,14 @@ export function extractBookSlug(bookUrl: string): string {
 }
 
 /**
- * Removes site branding suffixes (e.g. ` - WX`) and normalizes whitespace.
+ * Removes trailing single-token site branding suffixes (e.g. ` - ExampleSite`, ` | WX`)
+ * while preserving multi-word subtitles (e.g. ` - Part 2`), and normalizes whitespace.
  */
 export function cleanBookTitle(rawTitle: string, fallbackSlug: string): string {
   const cleaned = rawTitle
-    .replace(/\s*[|\-–—]\s*wx.*$/i, "")
     .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(.+?)\s+[|\-–—]\s+[a-z0-9.-]+\s*$/i, "$1")
     .trim();
   return cleaned || fallbackSlug;
 }
@@ -375,6 +377,317 @@ export async function readBookStatus(
   };
 }
 
+async function waitForElementPositionStable(
+  locator: Locator,
+  options: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 500;
+  const intervalMs = options.intervalMs ?? 50;
+  const deadline = Date.now() + timeoutMs;
+
+  let prev: { top: number; left: number; scrollY: number } | null = null;
+  while (Date.now() < deadline) {
+    const curr = await locator
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, left: r.left, scrollY: window.scrollY };
+      })
+      .catch(() => null);
+    if (!curr) {
+      return;
+    }
+    if (
+      prev &&
+      Math.abs(curr.top - prev.top) <= 1 &&
+      Math.abs(curr.left - prev.left) <= 1 &&
+      Math.abs(curr.scrollY - prev.scrollY) <= 1
+    ) {
+      return;
+    }
+    prev = curr;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+async function ensureTriggerUnobstructed(
+  page: Page,
+  trigger: Locator,
+  humanizer: Humanizer,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const info = await trigger
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const vh = window.innerHeight;
+        const vw = window.innerWidth;
+        let topOcclusion = 0;
+        let bottomOcclusion = 0;
+        const candidates = document.querySelectorAll(
+          'header, [role="banner"], nav, [class*="AppBar"], [class*="sticky"], [class*="fixed"], [style*="sticky"], [style*="fixed"]',
+        );
+        for (let c = 0; c < candidates.length; c += 1) {
+          const node = candidates[c];
+          const s = window.getComputedStyle(node);
+          if (
+            (s.position !== "fixed" && s.position !== "sticky") ||
+            s.display === "none" ||
+            s.visibility === "hidden" ||
+            Number(s.opacity) === 0 ||
+            s.pointerEvents === "none"
+          ) {
+            continue;
+          }
+          const nr = node.getBoundingClientRect();
+          if (nr.width < vw * 0.3 || nr.height <= 0) {
+            continue;
+          }
+          if (nr.top <= 10 && nr.bottom > topOcclusion && nr.bottom < vh * 0.5) {
+            topOcclusion = nr.bottom;
+          }
+          if (
+            nr.bottom >= vh - 10 &&
+            vh - nr.top > bottomOcclusion &&
+            nr.top > vh * 0.5
+          ) {
+            bottomOcclusion = vh - nr.top;
+          }
+        }
+
+        let safeTop = Math.max(topOcclusion + 24, Math.min(140, Math.round(vh * 0.2)));
+        let safeBottom = Math.min(vh - bottomOcclusion - 24, Math.round(vh * 0.85));
+        if (safeBottom - safeTop < r.height + 16) {
+          safeTop = topOcclusion + 12;
+          safeBottom = vh - bottomOcclusion - 12;
+        }
+
+        const padX = r.width > 10 ? 5 : r.width * 0.2;
+        const padY = r.height > 10 ? 5 : r.height * 0.2;
+        const xs = [r.left + padX, r.left + r.width / 2, r.right - padX];
+        const ys = [r.top + padY, r.top + r.height / 2, r.bottom - padY];
+        let occluded = r.width <= 0 || r.height <= 0;
+        if (!occluded) {
+          for (let yi = 0; yi < ys.length; yi += 1) {
+            for (let xi = 0; xi < xs.length; xi += 1) {
+              const sx = xs[xi];
+              const sy = ys[yi];
+              if (sx < 0 || sx >= vw || sy < 0 || sy >= vh) {
+                occluded = true;
+                break;
+              }
+              const hit = document.elementFromPoint(sx, sy);
+              if (!hit || (hit !== el && !el.contains(hit))) {
+                occluded = true;
+                break;
+              }
+            }
+            if (occluded) {
+              break;
+            }
+          }
+        }
+
+        return {
+          top: r.top,
+          bottom: r.bottom,
+          height: r.height,
+          vh,
+          scrollY: window.scrollY,
+          maxScrollY: Math.max(0, document.documentElement.scrollHeight - vh),
+          safeTop,
+          safeBottom,
+          occluded,
+        };
+      })
+      .catch(() => null);
+
+    if (!info) {
+      return false;
+    }
+
+    const inSafeBand = info.top >= info.safeTop && info.bottom <= info.safeBottom;
+    const desiredTop = Math.max(
+      info.safeTop + 16,
+      Math.min(Math.round(info.vh * 0.42), info.safeBottom - info.height),
+    );
+    const deltaY = Math.round(info.top - desiredTop);
+
+    if (
+      !info.occluded &&
+      (inSafeBand ||
+        (deltaY < 0 && info.scrollY <= 1) ||
+        (deltaY > 0 && info.scrollY >= info.maxScrollY - 1))
+    ) {
+      await waitForElementPositionStable(trigger);
+      return true;
+    }
+
+    if (Math.abs(deltaY) < 4) {
+      if (!info.occluded) {
+        await waitForElementPositionStable(trigger);
+        return true;
+      }
+      break;
+    }
+
+    await humanizer.scroll(page, deltaY);
+    await humanizer.delay(50, 120);
+    await waitForElementPositionStable(trigger);
+
+    const newScrollY = await page.evaluate(() => window.scrollY).catch(() => info.scrollY);
+    if (Math.abs(newScrollY - info.scrollY) < 2) {
+      const stillOccluded = await trigger
+        .evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const vh = window.innerHeight;
+          const vw = window.innerWidth;
+          if (r.width <= 0 || r.height <= 0) {
+            return true;
+          }
+          const padX = r.width > 10 ? 5 : r.width * 0.2;
+          const padY = r.height > 10 ? 5 : r.height * 0.2;
+          const xs = [r.left + padX, r.left + r.width / 2, r.right - padX];
+          const ys = [r.top + padY, r.top + r.height / 2, r.bottom - padY];
+          for (let yi = 0; yi < ys.length; yi += 1) {
+            for (let xi = 0; xi < xs.length; xi += 1) {
+              const sx = xs[xi];
+              const sy = ys[yi];
+              if (sx < 0 || sx >= vw || sy < 0 || sy >= vh) {
+                return true;
+              }
+              const hit = document.elementFromPoint(sx, sy);
+              if (!hit || (hit !== el && !el.contains(hit))) {
+                return true;
+              }
+            }
+          }
+          return false;
+        })
+        .catch(() => true);
+      return !stillOccluded;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Clicks an accordion (or tab) trigger using patchright-kit's Humanizer after
+ * scrolling it into an unobstructed viewport band safe from sticky/fixed headers.
+ * Falls back to Playwright's actionability-checked click only if an overlay
+ * still occludes the element after scrolling or humanization is disabled.
+ */
+export async function clickAccordionTriggerHumanized(
+  page: Page,
+  trigger: Locator,
+  options: { humanizer?: Humanizer; logger?: StructuredLogger } = {},
+): Promise<"humanizer" | "fallback"> {
+  const { humanizer, logger } = options;
+  if (!humanizer || !humanizer.enabled) {
+    await trigger.click();
+    return "fallback";
+  }
+
+  const unobstructed = await ensureTriggerUnobstructed(page, trigger, humanizer);
+  if (unobstructed) {
+    await humanizer.click(page, trigger);
+    return "humanizer";
+  }
+
+  logger?.warn(
+    "BOOK_UNFOLD_OCCLUDED_FALLBACK",
+    "Accordion trigger remained occluded after scrolling; falling back to actionability-checked click",
+    { url: page.url() },
+  );
+  await trigger.click();
+  return "fallback";
+}
+
+async function waitForAccordionExpanded(
+  page: Page,
+  trigger: Locator,
+  hasAriaExpanded: boolean,
+): Promise<boolean> {
+  if (hasAriaExpanded) {
+    const handle = await trigger.elementHandle().catch(() => null);
+    if (handle) {
+      try {
+        await page
+          .waitForFunction(
+            (el) => el.getAttribute("aria-expanded") === "true",
+            handle,
+            { timeout: 1_500 },
+          )
+          .catch(() => undefined);
+      } finally {
+        await handle.dispose().catch(() => undefined);
+      }
+    }
+    const expanded = await trigger.getAttribute("aria-expanded").catch(() => null);
+    if (expanded !== "true") {
+      return false;
+    }
+  }
+
+  const collapseInfo = await trigger
+    .evaluate((el) => {
+      const accordion = el.closest(".MuiAccordion-root");
+      const collapse = accordion?.querySelector(".MuiCollapse-root");
+      if (!collapse) {
+        return { hasCollapse: false, animating: false };
+      }
+      const style = window.getComputedStyle(collapse);
+      const rawDuration = style.transitionDuration || "0s";
+      const parts = rawDuration.split(",");
+      let maxDurationMs = 0;
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i].trim();
+        const value = parseFloat(part);
+        if (Number.isFinite(value) && value > 0) {
+          const ms = part.endsWith("ms") ? value : value * 1000;
+          if (ms > maxDurationMs) {
+            maxDurationMs = ms;
+          }
+        }
+      }
+      const entered = collapse.classList.contains("MuiCollapse-entered");
+      return { hasCollapse: true, animating: maxDurationMs > 0 && !entered };
+    })
+    .catch(() => ({ hasCollapse: false, animating: false }));
+
+  if (collapseInfo.hasCollapse && collapseInfo.animating) {
+    const deadline = Date.now() + 700;
+    let prevHeight: number | null = null;
+    while (Date.now() < deadline) {
+      const state = await trigger
+        .evaluate((el) => {
+          const accordion = el.closest(".MuiAccordion-root");
+          const collapse = accordion?.querySelector(".MuiCollapse-root");
+          if (!collapse) {
+            return { done: true, height: 0 };
+          }
+          const h = collapse.getBoundingClientRect().height;
+          return {
+            done: collapse.classList.contains("MuiCollapse-entered"),
+            height: h,
+          };
+        })
+        .catch(() => ({ done: true, height: 0 }));
+      if (state.done) {
+        break;
+      }
+      if (prevHeight !== null && Math.abs(state.height - prevHeight) <= 1) {
+        break;
+      }
+      prevHeight = state.height;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  } else if (!hasAriaExpanded && !collapseInfo.hasCollapse) {
+    await page.waitForTimeout(150);
+  }
+
+  return true;
+}
+
 /**
  * Opens the Chapters tab and unfolds only collapsed volume accordions so
  * already-expanded sections are never accidentally toggled closed.
@@ -393,8 +706,11 @@ export async function openChaptersTabAndUnfold(
     .getAttribute("aria-controls")
     .catch(() => null);
 
-  if (humanizer) {
-    await humanizer.click(page, tab.locator);
+  if (humanizer && humanizer.enabled) {
+    await clickAccordionTriggerHumanized(page, tab.locator, {
+      humanizer,
+      logger,
+    });
   } else {
     await tab.locator.click();
   }
@@ -447,6 +763,8 @@ export async function openChaptersTabAndUnfold(
   }
 
   let clickedCount = 0;
+  let humanizedClicks = 0;
+  let fallbackClicks = 0;
 
   // Iterate bottom-to-top so expanding lower volumes never shifts the layout of
   // upper volume headers while clicking.
@@ -511,29 +829,67 @@ export async function openChaptersTabAndUnfold(
     const hasAriaExpanded =
       (await trigger.getAttribute("aria-expanded").catch(() => null)) !== null;
 
-    // Use Playwright's actionability-checked click instead of raw-coordinate
-    // humanizer mouse moves so animating accordions cannot shift a chapter link
-    // underneath the click target.
-    await trigger.click();
+    const mode = await clickAccordionTriggerHumanized(page, trigger, {
+      humanizer,
+      logger,
+    });
+    if (mode === "humanizer") {
+      humanizedClicks += 1;
+    } else {
+      fallbackClicks += 1;
+    }
     clickedCount += 1;
-    if (humanizer) {
-      await humanizer.delay(120, 260);
+
+    const afterClickPath = new URL(page.url()).pathname.replace(/\/+$/, "");
+    if (afterClickPath !== expectedPath) {
+      logger?.error(
+        "BOOK_UNFOLD_DRIFT",
+        `Unexpected navigation to ${page.url()} while unfolding volumes (expected ${expectedPath})`,
+        { url: page.url() },
+      );
+      throw new Error(
+        `Unexpected navigation to ${page.url()} while unfolding volumes`,
+      );
     }
 
-    if (hasAriaExpanded) {
-      const handle = await trigger.elementHandle().catch(() => null);
-      if (handle) {
-        await page
-          .waitForFunction(
-            (el) => el.getAttribute("aria-expanded") === "true",
-            handle,
-            { timeout: 1_500 },
-          )
-          .catch(() => undefined);
-        await handle.dispose().catch(() => undefined);
+    let expanded = await waitForAccordionExpanded(
+      page,
+      trigger,
+      hasAriaExpanded,
+    );
+    if (hasAriaExpanded && !expanded) {
+      const retryMode = await clickAccordionTriggerHumanized(page, trigger, {
+        humanizer,
+        logger,
+      });
+      if (retryMode === "humanizer") {
+        humanizedClicks += 1;
+      } else {
+        fallbackClicks += 1;
       }
-    } else {
-      await page.waitForTimeout(150);
+      const retryPath = new URL(page.url()).pathname.replace(/\/+$/, "");
+      if (retryPath !== expectedPath) {
+        logger?.error(
+          "BOOK_UNFOLD_DRIFT",
+          `Unexpected navigation to ${page.url()} while unfolding volumes (expected ${expectedPath})`,
+          { url: page.url() },
+        );
+        throw new Error(
+          `Unexpected navigation to ${page.url()} while unfolding volumes`,
+        );
+      }
+      expanded = await waitForAccordionExpanded(page, trigger, hasAriaExpanded);
+      if (!expanded) {
+        logger?.warn(
+          "BOOK_UNFOLD_NOT_EXPANDED",
+          `Volume header ${i} did not report aria-expanded="true" after retry`,
+          { url: page.url() },
+        );
+      }
+    }
+
+    if (humanizer) {
+      await humanizer.delay(120, 260);
     }
   }
 
@@ -552,11 +908,31 @@ export async function openChaptersTabAndUnfold(
   logger?.debug(
     "BOOK_CHAPTERS_UNFOLD",
     `Inspected ${headerCount} volume header(s), expanded ${clickedCount}`,
-    { url: page.url() },
+    {
+      url: page.url(),
+      data: {
+        header_count: headerCount,
+        clicked_count: clickedCount,
+        humanized_clicks: humanizedClicks,
+        fallback_clicks: fallbackClicks,
+      },
+    },
   );
 
   // Scroll back to top so the sticky header stays visible for subsequent pages.
-  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
+  if (humanizer && humanizer.enabled) {
+    const scrollY = await page.evaluate(() => window.scrollY).catch(() => 0);
+    if (scrollY > 0) {
+      await humanizer.scroll(page, -scrollY).catch(() => undefined);
+    }
+  }
+  await page
+    .evaluate(() => {
+      if (window.scrollY > 0) {
+        window.scrollTo(0, 0);
+      }
+    })
+    .catch(() => undefined);
 
   await waitForDomStable(page, { logger, settleDelay: 800 });
 
@@ -739,7 +1115,8 @@ export async function extractChapterList(
       let volume: string | undefined;
       const accordionH3 = anchor.closest(".MuiAccordion-root")?.querySelector("h3");
       if (accordionH3) {
-        volume = (accordionH3.textContent || "").replace(/\s+/g, " ").trim() || undefined;
+        const rawVol = accordionH3.innerText || accordionH3.textContent || "";
+        volume = rawVol.replace(/\s+/g, " ").trim() || undefined;
       } else {
         let cursor: Element | null = anchor.closest('[role="region"]') || anchor.parentElement;
         if (cursor) {
@@ -816,16 +1193,40 @@ export async function extractBookMetadataFromPage(
       document.querySelector('meta[property="og:title"]')?.getAttribute("content")?.replace(/\s+/g, " ").trim() ||
       undefined;
 
-    const author =
+    let author =
       document.querySelector('meta[name="author"]')?.getAttribute("content")?.replace(/\s+/g, " ").trim() ||
       document.querySelector('a[href*="/author/"]')?.textContent?.replace(/\s+/g, " ").trim() ||
       document.querySelector('[class*="author"]')?.textContent?.replace(/\s+/g, " ").trim() ||
       undefined;
 
-    const translator =
+    let translator =
       document.querySelector('a[href*="/translator/"]')?.textContent?.replace(/\s+/g, " ").trim() ||
       document.querySelector('[class*="translator"]')?.textContent?.replace(/\s+/g, " ").trim() ||
       undefined;
+
+    if (!author || !translator) {
+      const labelNodes = Array.from(document.querySelectorAll("div, span, dt"));
+      for (const el of labelNodes) {
+        if (el.children.length > 0) {
+          continue;
+        }
+        const label = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!author && /^author:?$/i.test(label)) {
+          const val = el.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim();
+          if (val) {
+            author = val;
+          }
+        } else if (!translator && /^translator:?$/i.test(label)) {
+          const val = el.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim();
+          if (val) {
+            translator = val;
+          }
+        }
+        if (author && translator) {
+          break;
+        }
+      }
+    }
 
     const description =
       document.querySelector('meta[property="og:description"]')?.getAttribute("content")?.replace(/\s+/g, " ").trim() ||
@@ -844,9 +1245,7 @@ export async function extractBookMetadataFromPage(
       ),
     );
 
-    const coverEl =
-      document.querySelector('img[src^="https://cdn.wx.example.com/images/covers/"]') ||
-      document.querySelector('img[src*="/covers/"]');
+    const coverEl = document.querySelector('img[src*="/covers/"]');
     const coverUrl =
       coverEl?.getAttribute("src")?.trim() ||
       document.querySelector('meta[property="og:image"]')?.getAttribute("content")?.replace(/\s+/g, " ").trim() ||

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execa } from "execa";
-import type { EpubBuildInput, EpubEngine, EpubValidationSummary } from "./types.js";
+import type { EpubBuildInput, EpubChapterInput, EpubEngine, EpubValidationSummary } from "./types.js";
 import { validateEpubArchive } from "./zip.js";
 
 export interface PandocExecResult {
@@ -80,6 +80,143 @@ export async function detectPandocVersion(
   }
 }
 
+export interface PreparedPandocChapter {
+  chapter: EpubChapterInput;
+  markdown: string;
+  modified: boolean;
+}
+
+function escapePandocHeadingText(title: string): string {
+  return title
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .replace(/([\\<>[\]#])/g, "\\$1");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Prepares chapter Markdown documents for Pandoc compilation without `--file-scope`:
+ * - Ensures every chapter starts with a top-level `# ` (H1) heading so
+ *   `--split-level=1` / `--epub-chapter-level=1` always splits it into its own XHTML file.
+ * - Namespaces footnote labels that collide across multiple chapters (outside fenced code blocks)
+ *   so Pandoc never merges or drops duplicate footnotes.
+ */
+export function prepareChapterMarkdownForPandoc(
+  chapters: readonly EpubChapterInput[],
+): PreparedPandocChapter[] {
+  const footnoteDefRe = /^(\[\^)([^\]\s]+)(\]:)/;
+  const fenceRe = /^ {0,3}(`{3,}|~{3,})/;
+
+  const chapterMeta = chapters.map((chapter) => {
+    const lines = chapter.markdown.replace(/\r\n?/g, "\n").split("\n");
+    let hasTopLevelH1 = false;
+    const definedLabels = new Set<string>();
+    let inFence: { char: string; len: number } | null = null;
+
+    for (const line of lines) {
+      const fenceMatch = fenceRe.exec(line);
+      if (fenceMatch) {
+        const char = fenceMatch[1][0];
+        const len = fenceMatch[1].length;
+        if (!inFence) {
+          inFence = { char, len };
+        } else if (char === inFence.char && len >= inFence.len && line.trim().length === len) {
+          inFence = null;
+        }
+        continue;
+      }
+      if (inFence) {
+        continue;
+      }
+
+      if (!hasTopLevelH1 && /^#\s+/.test(line)) {
+        hasTopLevelH1 = true;
+      }
+
+      const defMatch = footnoteDefRe.exec(line);
+      if (defMatch?.[2]) {
+        definedLabels.add(defMatch[2]);
+      }
+    }
+
+    return { hasTopLevelH1, definedLabels };
+  });
+
+  const labelCounts = new Map<string, number>();
+  for (const meta of chapterMeta) {
+    for (const label of meta.definedLabels) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+  }
+
+  return chapters.map((chapter, idx) => {
+    const meta = chapterMeta[idx];
+    const renameMap = new Map<string, string>();
+    const prefix = `ch${String(idx + 1).padStart(4, "0")}`;
+    for (const label of meta.definedLabels) {
+      if ((labelCounts.get(label) ?? 0) > 1) {
+        renameMap.set(label, `${prefix}-${label}`);
+      }
+    }
+
+    let markdown = chapter.markdown;
+    let modified = false;
+
+    if (renameMap.size > 0) {
+      const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+      const sortedLabels = Array.from(renameMap.keys()).sort((a, b) => b.length - a.length);
+      const refRe = new RegExp(
+        `(^|[^\\\\])\\[\\^(${sortedLabels.map(escapeRegExp).join("|")})\\](?!:)`,
+        "g",
+      );
+      let inFence: { char: string; len: number } | null = null;
+      const rewritten = lines.map((line) => {
+        const fenceMatch = fenceRe.exec(line);
+        if (fenceMatch) {
+          const char = fenceMatch[1][0];
+          const len = fenceMatch[1].length;
+          if (!inFence) {
+            inFence = { char, len };
+          } else if (char === inFence.char && len >= inFence.len && line.trim().length === len) {
+            inFence = null;
+          }
+          return line;
+        }
+        if (inFence) {
+          return line;
+        }
+
+        const defMatch = footnoteDefRe.exec(line);
+        if (defMatch && renameMap.has(defMatch[2])) {
+          const newDefLabel = renameMap.get(defMatch[2])!;
+          const rest = line.slice(defMatch[0].length).replace(refRe, (_m, lead: string, lbl: string) => {
+            return `${lead}[^${renameMap.get(lbl)!}]`;
+          });
+          return `[^${newDefLabel}]:${rest}`;
+        }
+
+        return line.replace(refRe, (_m, lead: string, lbl: string) => {
+          return `${lead}[^${renameMap.get(lbl)!}]`;
+        });
+      });
+
+      markdown = rewritten.join("\n");
+      modified = true;
+    }
+
+    if (!meta.hasTopLevelH1) {
+      const headingText = escapePandocHeadingText(chapter.title || `Chapter ${chapter.index}`);
+      markdown = `# ${headingText}\n\n${markdown}`;
+      modified = true;
+    }
+
+    return { chapter, markdown, modified };
+  });
+}
+
 /**
  * Builds version-aware Pandoc CLI arguments for EPUB3 generation.
  */
@@ -106,7 +243,6 @@ export function buildPandocArgs(options: {
     PANDOC_INPUT_FORMAT,
     "-t",
     "epub3",
-    "--file-scope",
     `--metadata-file=${options.metadataFile}`,
     "--toc",
     "--toc-depth=2",
@@ -180,7 +316,24 @@ export class PandocEpubEngine implements EpubEngine {
         resourcePaths.push(path.dirname(input.chapters[0].absolutePath));
       }
 
-      const chapterFiles = input.chapters.map((c) => c.absolutePath);
+      const prepared = prepareChapterMarkdownForPandoc(input.chapters);
+      const tempChaptersDir = path.join(tempDir, "chapters");
+      let createdTempChaptersDir = false;
+      const chapterFiles: string[] = [];
+      for (const item of prepared) {
+        if (item.modified) {
+          if (!createdTempChaptersDir) {
+            await mkdir(tempChaptersDir, { recursive: true });
+            createdTempChaptersDir = true;
+          }
+          const stagedPath = path.join(tempChaptersDir, item.chapter.filename);
+          await writeFile(stagedPath, item.markdown, "utf8");
+          chapterFiles.push(stagedPath);
+        } else {
+          chapterFiles.push(item.chapter.absolutePath);
+        }
+      }
+
       let defaultsFile: string | undefined;
       if (chapterFiles.length > this.#inlineArgsThreshold) {
         defaultsFile = path.join(tempDir, "inputs.yaml");
@@ -211,7 +364,9 @@ export class PandocEpubEngine implements EpubEngine {
         );
       }
 
-      const validation = await validateEpubArchive(tmpEpub);
+      const validation = await validateEpubArchive(tmpEpub, {
+        expectedChapterCount: input.chapters.length,
+      });
       if (!validation.valid) {
         throw new Error(
           `Pandoc generated an invalid EPUB for "${input.slug}": ${validation.errors.join("; ")}`,

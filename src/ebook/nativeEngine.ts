@@ -380,7 +380,9 @@ ${ncxPoints}
     });
 
     const zipBuffer = createEpubZip(entries);
-    const validation = validateEpubBuffer(zipBuffer);
+    const validation = validateEpubBuffer(zipBuffer, {
+      expectedChapterCount: input.chapters.length,
+    });
     if (!validation.valid) {
       throw new Error(
         `Native EPUB generation produced an invalid archive for "${input.slug}": ${validation.errors.join("; ")}`,

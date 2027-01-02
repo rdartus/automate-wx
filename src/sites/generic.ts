@@ -46,7 +46,7 @@ export class GenericSiteAdapter implements SiteAdapter {
     chapterDelayMaxMs: 4_500,
     bookPageDelayMinMs: 1_000,
     bookPageDelayMaxMs: 2_500,
-    recycleEveryChapters: 40,
+    recycleEveryChapters: 25,
     simulateReadingScroll: true,
   };
 

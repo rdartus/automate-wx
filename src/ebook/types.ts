@@ -3,6 +3,7 @@ import type {
   DiagnosticsCollector,
   HumanInterventionLoginConfig,
 } from "@rdartus/patchright-kit";
+import type { ContainerMemorySnapshot } from "../memory.js";
 import type {
   CustomSiteSelectors,
   SiteAdapter,
@@ -100,6 +101,10 @@ export interface EpubBuildInput {
   inputHash: string;
 }
 
+export interface ValidateEpubOptions {
+  expectedChapterCount?: number;
+}
+
 export interface EpubValidationSummary {
   valid: boolean;
   entryCount: number;
@@ -108,6 +113,9 @@ export interface EpubValidationSummary {
   hasContainerXml: boolean;
   hasOpf: boolean;
   xhtmlCount: number;
+  chapterSpineCount?: number;
+  tocLinkCount?: number;
+  brokenLinks?: string[];
   errors: string[];
 }
 
@@ -149,6 +157,10 @@ export interface ScrapeBookOptions {
   endChapter?: number;
   maxChapters?: number;
   recycleEveryChapters?: number;
+  tabRecycleEveryChapters?: number;
+  memoryRecycleRatio?: number;
+  memoryRecycleMaxBytes?: number;
+  readMemorySnapshot?: () => Promise<ContainerMemorySnapshot | null>;
   manifestFlushEvery?: number;
   chapterDelayMinMs?: number;
   chapterDelayMaxMs?: number;

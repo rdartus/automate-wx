@@ -16,6 +16,7 @@ import type {
   EpubEngine,
   EpubEngineType,
 } from "./types.js";
+import { validateEpubArchive } from "./zip.js";
 
 export interface ResolveEngineOptions {
   pandocRunner?: PandocExecRunner;
@@ -107,21 +108,38 @@ export async function compileBookToEpub(
     manifest.lastBuild.engine === engine.name &&
     (await fileExists(epubPath))
   ) {
-    const info = await stat(epubPath);
-    options.logger?.info(
-      "EBOOK_BUILD_SKIP",
-      `EPUB for "${input.slug}" is up-to-date (hash unchanged, engine=${engine.name})`,
-      { data: { slug: input.slug, epub_path: epubPath, engine: engine.name } },
+    const existingValidation = await validateEpubArchive(epubPath, {
+      expectedChapterCount: input.chapters.length,
+    });
+    if (existingValidation.valid) {
+      const info = await stat(epubPath);
+      options.logger?.info(
+        "EBOOK_BUILD_SKIP",
+        `EPUB for "${input.slug}" is up-to-date (hash unchanged, engine=${engine.name})`,
+        { data: { slug: input.slug, epub_path: epubPath, engine: engine.name } },
+      );
+      return {
+        slug: input.slug,
+        epubPath,
+        engine: engine.name,
+        skipped: true,
+        chapterCount: input.chapters.length,
+        sizeBytes: info.size,
+        inputHash: input.inputHash,
+        validation: existingValidation,
+      };
+    }
+    options.logger?.warn(
+      "EBOOK_BUILD_INVALID_CACHED",
+      `Existing EPUB for "${input.slug}" failed validation — rebuilding: ${existingValidation.errors.join("; ")}`,
+      {
+        data: {
+          slug: input.slug,
+          epub_path: epubPath,
+          errors: existingValidation.errors,
+        },
+      },
     );
-    return {
-      slug: input.slug,
-      epubPath,
-      engine: engine.name,
-      skipped: true,
-      chapterCount: input.chapters.length,
-      sizeBytes: info.size,
-      inputHash: input.inputHash,
-    };
   }
 
   options.logger?.info(

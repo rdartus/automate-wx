@@ -38,17 +38,13 @@ export class WxSiteAdapter implements SiteAdapter {
     chapterDelayMaxMs: 1_200,
     bookPageDelayMinMs: 300,
     bookPageDelayMaxMs: 700,
-    recycleEveryChapters: 60,
+    recycleEveryChapters: 30,
     simulateReadingScroll: false,
   };
 
-  matchesUrl(url: string): boolean {
-    try {
-      const host = new URL(url).hostname.toLowerCase();
-      return host === "wx.example.com" || host.endsWith(".wx.example.com") || host.includes("wx");
-    } catch {
-      return false;
-    }
+  matchesUrl(_url: string): boolean {
+    // Matched via explicit `adapter: "wx"` or configured `wxSiteUrl` origin.
+    return false;
   }
 
   async ensureReady(page: Page, options: SiteAdapterContext): Promise<void> {
@@ -144,8 +140,14 @@ export class WxSiteAdapter implements SiteAdapter {
       timeoutMs: 1_500,
     }).catch(() => null);
     if (titleMatch) {
-      const candidate = (await titleMatch.locator.textContent().catch(() => ""))?.trim();
-      if (candidate && candidate.length <= 200) {
+      const candidate = (await titleMatch.locator.textContent().catch(() => ""))
+        ?.replace(/\s+/g, " ")
+        .trim();
+      if (
+        candidate &&
+        candidate.length <= 200 &&
+        !/^related\s+novels$/i.test(candidate)
+      ) {
         chapterTitle = candidate;
       }
     }

@@ -6,7 +6,7 @@ Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markd
 
 - **Socle mutualisé (`@rdartus/patchright-kit`)** : navigateur furtif (`StealthBrowserManager`), cycle de vie (`withStealthBrowserSession`), écritures atomiques (`writeFileAtomic` / `writeJsonAtomic`), retry exponentiel (`retryWithBackoff`), helpers CLI, `Humanizer` (dont `simulateReading`), cookies, détection Cloudflare Managed Challenge / Turnstile (`detectHumanIntervention`, `isCloudflareInterstitialTitle`) et relais humain noVNC (`waitForHumanIntervention`).
 - **Adaptateurs multi-sites (`src/sites/`)** :
-  - `wx` : authentification requise, déblocage quotidien, statuts/timers, accordéons intelligents via `aria-expanded`, détection de paywall.
+  - `wx` : authentification requise, déblocage quotidien, statuts/timers, accordéons intelligents via `aria-expanded`, détection de paywall (résolu via `adapter: "wx"` ou `WX_SITE_URL` / origine de `unlock`).
   - `themesia` : thèmes WordPress Themesia / LightNovelWorld (ex. `lightnovelworld.net`), sans login ni unlock quotidien, extraction `.sertoinfo` / `.sertoauth` / `.sertogenre` / `.sersys` / `.eplister`, remise en ordre chronologique (`3286 → 1`), filtrage des blocs pubs via `excludeSelectors`, pacing conservateur (`2.5–5.5 s` + scroll de lecture naturel).
   - `generic` : adaptateur extensible par sélecteurs CSS personnalisés (`selectors` dans `list.json`).
 - **Moteur HTML → Markdown (`src/markdown/`)** : parseur HTML pur Node, échappement sûr Pandoc (`<System>`, `$50`, `*`, `_`), `excludeSelectors` sans mutation DOM, footnotes préfixées par chapitre, tableaux pipe, listes imbriquées, blocs de code, `<hr>`, `<br>` → `\\\n`.
@@ -21,6 +21,7 @@ Automatisation multi-sites de webnovels (déblocage quotidien WX, scraping Markd
 2. Copier `.env.example` vers `.env`.
    - `DRY_RUN` vaut **`false` par défaut** dans `automate-wx` pour préserver le CronJob quotidien WX.
    - `EBOOK_ENABLED` vaut **`true` par défaut** : toute entrée active dans `novels` est traitée automatiquement (désactivable globalement via `EBOOK_ENABLED=false`).
+   - `BROWSER_MEMORY_RECYCLE_RATIO` (défaut `0.7`, `0` pour désactiver) et `BROWSER_MEMORY_RECYCLE_MB` (optionnel) déclenchent un recyclage réactif de Chrome en cas de pression mémoire cgroup v2/v1. Le DOM du sommaire est libéré dès l'extraction des chapitres, les onglets sont purgés périodiquement et la compilation EPUB s'exécute après la fermeture complète de Chrome.
    - `EBOOK_MANIFEST_FLUSH_EVERY` (défaut `10`) regroupe les réécritures atomiques de `manifest.json` pendant le scraping des très longs romans (flush garanti en fin de run et avant recyclage navigateur).
    - `RUN_SUMMARY_WEBHOOK_URL` (optionnel) envoie un résumé JSON de fin de run (compatible Discord/ntfy/générique).
 3. En CLI (`ebook-cli`), la précédence stricte est : **flags CLI > entrée `list.json` > variables `.env` > défauts de l'adaptateur**.
